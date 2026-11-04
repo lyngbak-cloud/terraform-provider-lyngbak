@@ -1,0 +1,66 @@
+name: mirror-miget
+on:
+  workflow_run:
+    workflows:
+      - release
+    types:
+      - completed
+permissions:
+  contents: read
+jobs:
+  mirror:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: actions/checkout v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: actions/setup-go v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+      - name: hashicorp/setup-terraform v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: Build and push the miget tree
+        env:
+          MIGET_MIRROR_DEPLOY_KEY: ${{ secrets.MIGET_MIRROR_DEPLOY_KEY }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          out="$(mktemp -d)"
+          scripts/miget-tree.sh "$out"
+          key="$(mktemp)"
+          printf '%s\n' "$MIGET_MIRROR_DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          g() { git "$@"; }
+          g clone -q git@github.com:lyngbak-cloud/terraform-provider-miget.git "$work/repo"
+          cd "$work/repo"
+          git checkout -q -B main
+          find . -mindepth 1 -maxdepth 1 -not -name .git -exec rm -rf {} +
+          cp -R "$out"/. .
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git add -A
+          if git rev-parse -q --verify HEAD >/dev/null && git diff --cached --quiet; then
+            echo "no tree changes"
+          else
+            git commit -q -m "Mirror ${TAG}"
+          fi
+          head="$(git rev-parse HEAD)"
+          remote_tag="$(g ls-remote origin "refs/tags/${TAG}" | cut -f1)"
+          if [ -n "$remote_tag" ] && [ "$remote_tag" != "$head" ]; then
+            echo "tag ${TAG} already exists on a different commit" >&2
+            exit 1
+          fi
+          g push origin main
+          if [ -z "$remote_tag" ]; then
+            git tag "${TAG}"
+            g push origin "refs/tags/${TAG}"
+          fi

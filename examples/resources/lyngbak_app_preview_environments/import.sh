@@ -1,0 +1,1 @@
+terraform import lyngbak_app_preview_environments.web 00000000-0000-0000-0000-000000000000
