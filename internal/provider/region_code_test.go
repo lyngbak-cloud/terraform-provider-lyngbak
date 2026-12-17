@@ -1,21 +1,30 @@
 package provider
 
 import (
-	"context"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-func TestLongRegionCode(t *testing.T) {
-	for value, ok := range map[string]bool{"eu-east-1": true, "us-east-1": true, "eu": false, "us": false, "": false} {
-		req := validator.StringRequest{Path: path.Root("region_code"), ConfigValue: types.StringValue(value)}
-		var resp validator.StringResponse
-		longRegionCode().ValidateString(context.Background(), req, &resp)
-		if resp.Diagnostics.HasError() == ok {
-			t.Errorf("%q: ok=%v, diags=%v", value, ok, resp.Diagnostics)
+func TestSameRegion(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"eu", "eu-east-1", true}, {"eu-east-1", "eu", true}, {"eu", "eu", true}, {"us", "eu-east-1", false}, {"us-east-1", "eu-east-1", false}} {
+		if got := sameRegion(c.a, c.b); got != c.want {
+			t.Errorf("sameRegion(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestKeepRegion(t *testing.T) {
+	if got := keepRegion(types.StringValue("eu-east-1"), "eu"); got.ValueString() != "eu-east-1" {
+		t.Errorf("a long code in state should stay, got %q", got.ValueString())
+	}
+	if got := keepRegion(types.StringValue("eu-east-1"), "us"); got.ValueString() != "us" {
+		t.Errorf("another region should replace it, got %q", got.ValueString())
+	}
+	if got := keepRegion(types.StringUnknown(), "eu"); got.ValueString() != "eu" {
+		t.Errorf("an unknown value should take the answer, got %q", got.ValueString())
 	}
 }

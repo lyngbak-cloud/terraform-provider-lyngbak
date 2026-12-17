@@ -1,14 +1,23 @@
 package provider
 
 import (
-	"regexp"
+	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// The API also accepts a short code such as "eu" but always answers with the
-// long one, which Terraform would read as a changed, replaceable resource.
-func longRegionCode() validator.String {
-	return stringvalidator.RegexMatches(regexp.MustCompile(`^[a-z]+-[a-z]+-[0-9]+$`), "must be the long region code, such as eu-east-1")
+// shortcut: the short code is the long code's first segment (eu-east-1 is eu), true of every
+// region today; read short_code from GET /regions once the Go client exposes it.
+func sameRegion(a, b string) bool {
+	short := func(code string) string { return strings.SplitN(code, "-", 2)[0] }
+	return a == b || short(a) == b || short(b) == a
+}
+
+// The API answers with the short code; keep the spelling already in config or state
+// so writing either code plans no change.
+func keepRegion(prior types.String, got string) types.String {
+	if knownString(prior) && sameRegion(prior.ValueString(), got) {
+		return prior
+	}
+	return types.StringValue(got)
 }

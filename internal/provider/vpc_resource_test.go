@@ -109,6 +109,8 @@ func TestVPCRegionID(t *testing.T) {
 	regions := []lyngbak.Region{{ID: 1, Code: "eu-east-1"}, {ID: 7, Code: "us-west-2"}}
 	id, err := vpcRegionID(regions, "us-west-2")
 	require(t, err == nil && id == 7)
+	id, err = vpcRegionID(regions, "eu")
+	require(t, err == nil && id == 1)
 	_, err = vpcRegionID(regions, "mars-1")
 	if err == nil {
 		t.Fatal("expected an error for an unknown region code")

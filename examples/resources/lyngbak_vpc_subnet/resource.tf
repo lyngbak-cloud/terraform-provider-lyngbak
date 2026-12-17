@@ -1,6 +1,6 @@
 resource "lyngbak_vpc" "main" {
   name        = "main"
-  region_code = "eu-east-1"
+  region_code = "eu"
   cidr_v4     = "10.224.0.0/16"
 }
 

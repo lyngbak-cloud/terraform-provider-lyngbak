@@ -154,7 +154,7 @@ func (f *componentFake) planName() string {
 
 func (f *componentFake) body() string {
 	b, _ := json.Marshal(map[string]any{
-		"uuid": "r1", "name": "n", "state": "active", "region_code": "eu-east-1",
+		"uuid": "r1", "name": "n", "state": "active", "region_code": "eu",
 		"plan":                 map[string]any{"code_name": f.planName()},
 		"component_quantities": f.components,
 	})
