@@ -110,6 +110,7 @@ func vpcSchema() schema.Schema {
 			"region_code": schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Region code, for example `eu-east-1`. A VPC cannot span regions. Changing it replaces the VPC.",
+				Validators:          []validator.String{longRegionCode()},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"cidr_v4": schema.StringAttribute{

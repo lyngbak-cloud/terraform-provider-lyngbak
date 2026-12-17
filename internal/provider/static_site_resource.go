@@ -130,6 +130,7 @@ func staticSiteSchema() schema.Schema {
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "Region code where the content is stored. The API defaults it to `eu-east-1`, currently the only supported region; serving is not region-bound. Changing it replaces the site.",
+				Validators:          []validator.String{longRegionCode()},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplaceIfConfigured()},
 			},
 			"deployment": schema.SingleNestedAttribute{

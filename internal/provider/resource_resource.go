@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/lyngbak-cloud/lyngbak-go"
 )
@@ -69,6 +70,7 @@ func resourceSchema() schema.Schema {
 			"region_code": schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Region code, for example `eu-east-1`. Changing it replaces the resource, which deletes every app, service and bucket on it.",
+				Validators:          []validator.String{longRegionCode()},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"components": schema.ListNestedAttribute{
