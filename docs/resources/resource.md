@@ -26,7 +26,7 @@ resource "lyngbak_resource" "main" {
 ### Required
 
 - `plan_code_name` (String) Plan code name, for example `miget_hobby_0`. Changing it updates the resource in place.
-- `region_code` (String) Region code, for example `eu`; the long code, such as `eu-east-1`, works too. Changing it replaces the resource, which deletes every app, service and bucket on it.
+- `region_code` (String) Region code, for example `eu`; the long code, such as `eu-east-1`, works too. Changing it to another region replaces the resource, which deletes every app, service and bucket on it.
 
 ### Optional
 

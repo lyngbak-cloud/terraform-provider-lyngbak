@@ -129,8 +129,8 @@ func staticSiteSchema() schema.Schema {
 			"region": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Region code where the content is stored. The API defaults it to `eu`, currently the only supported region; serving is not region-bound. Changing it replaces the site.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplaceIfConfigured()},
+				MarkdownDescription: "Region code where the content is stored. The API defaults it to `eu`, currently the only supported region; serving is not region-bound. Changing it to another region replaces the site.",
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown(), requiresReplaceIfOtherRegion()},
 			},
 			"deployment": schema.SingleNestedAttribute{
 				Required:            true,

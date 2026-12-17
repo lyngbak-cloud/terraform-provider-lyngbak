@@ -68,8 +68,8 @@ func resourceSchema() schema.Schema {
 			},
 			"region_code": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Region code, for example `eu`; the long code, such as `eu-east-1`, works too. Changing it replaces the resource, which deletes every app, service and bucket on it.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				MarkdownDescription: "Region code, for example `eu`; the long code, such as `eu-east-1`, works too. Changing it to another region replaces the resource, which deletes every app, service and bucket on it.",
+				PlanModifiers:       []planmodifier.String{requiresReplaceIfOtherRegion()},
 			},
 			"components": schema.ListNestedAttribute{
 				Optional:            true,

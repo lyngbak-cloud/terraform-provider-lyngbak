@@ -56,10 +56,12 @@ func TestVPCSchema(t *testing.T) {
 	checkResourceDescriptions(t, "", s.Attributes)
 	require(t, s.Blocks["timeouts"] != nil)
 	got := replacedAttributes(s)
-	want := []string{"cidr_v4", "cidr_v6", "name", "region_code"}
+	want := []string{"cidr_v4", "cidr_v6", "name"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("RequiresReplace attributes = %v, want %v", got, want)
 	}
+	region := s.Attributes["region_code"].(schema.StringAttribute)
+	require(t, len(region.PlanModifiers) == 1 && region.PlanModifiers[0].Description(ctx) == requiresReplaceIfOtherRegion().Description(ctx))
 	label := s.Attributes["label"].(schema.StringAttribute)
 	require(t, label.Optional && !label.Computed)
 	for _, name := range []string{"name", "cidr_v4", "cidr_v6"} {

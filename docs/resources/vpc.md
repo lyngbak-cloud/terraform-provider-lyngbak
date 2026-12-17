@@ -26,7 +26,7 @@ resource "lyngbak_vpc" "main" {
 
 ### Required
 
-- `region_code` (String) Region code, for example `eu`; the long code, such as `eu-east-1`, works too. A VPC cannot span regions. Changing it replaces the VPC.
+- `region_code` (String) Region code, for example `eu`; the long code, such as `eu-east-1`, works too. A VPC cannot span regions. Changing it to another region replaces the VPC.
 
 ### Optional
 
