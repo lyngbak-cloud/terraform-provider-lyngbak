@@ -521,6 +521,12 @@ func (r *logReceiverResource) changedCells(ctx context.Context, planned, current
 	}
 	for _, settings := range [][]lyngbak.LogRoutingSetting{first, last} {
 		slices.SortFunc(settings, func(a, b lyngbak.LogRoutingSetting) int {
+			if a.Value == b.Value && (a.Level == "project") != (b.Level == "project") {
+				if a.Level == "project" {
+					return -1
+				}
+				return 1
+			}
 			return cmp.Or(-cmp.Compare(a.Value, b.Value), cmp.Compare(a.UUID, b.UUID))
 		})
 	}
