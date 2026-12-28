@@ -69,9 +69,14 @@ func TestLogReceiverFreeTierWarnings(t *testing.T) {
 	}))
 	defer server.Close()
 	r := &logReceiverResource{base{client: lyngbak.New("x", lyngbak.WithBaseURL(server.URL))}}
-	offs, others, diags := r.changedCells(context.Background(), "lr1",
-		map[logTarget]string{{"app", "new"}: "on"},
-		map[logTarget]string{{"app", "auto"}: "off", {"app", "own"}: "off", {"app", "gone"}: "on"})
+	named := func(values map[string]string) *logReceiverModel {
+		elements := map[string]attr.Value{}
+		for uuid, value := range values {
+			elements[uuid] = types.StringValue(value)
+		}
+		return &logReceiverModel{ID: types.StringValue("lr1"), Apps: types.MapValueMust(types.StringType, elements)}
+	}
+	offs, others, diags := r.changedCells(context.Background(), named(map[string]string{"new": "on"}), named(map[string]string{"auto": "off", "own": "off", "gone": "on"}))
 	require(t, len(offs) == 0 && len(others) == 0 && !diags.HasError() && diags.WarningsCount() == 2)
 	var details []string
 	for _, d := range diags {
@@ -112,4 +117,60 @@ func TestDiscardLogReceiverAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require(t, !r.discard(ctx, "lr1", &state).HasError() && deleted)
+}
+
+func TestLogSettingGoesFirst(t *testing.T) {
+	for _, tc := range []struct {
+		value, before, result, after string
+		newTarget, want              bool
+	}{
+		{"off", "", "on", "on", false, true},
+		{"off", "on", "on", "on", true, true},
+		{"off", "", "off", "off", false, true},
+		{"on", "", "on", "off", false, true},
+		{"on", "", "on", "on", true, false},
+		{"on", "off", "off", "on", false, false},
+		{"on", "", "", "on", false, false},
+		{"inherit", "on", "on", "off", false, true},
+		{"inherit", "on", "on", "on", false, false},
+		{"inherit", "on", "on", "on", true, true},
+		{"inherit", "on", "on", "off", true, true},
+		{"inherit", "off", "off", "off", false, false},
+		{"inherit", "off", "off", "on", false, false},
+		{"inherit", "off", "off", "off", true, false},
+	} {
+		if got := logSettingGoesFirst(tc.value, tc.before, tc.result, tc.after, tc.newTarget); got != tc.want {
+			t.Errorf("%+v: got %t", tc, got)
+		}
+	}
+}
+
+func TestLogSettingAfter(t *testing.T) {
+	app, project := logTarget{"app", "a"}, logTarget{"project", "p"}
+	named := func(value string) map[logTarget]string { return map[logTarget]string{project: value} }
+	for name, tc := range map[string]struct {
+		target      logTarget
+		stored      string
+		plan, state map[logTarget]string
+		defaultOn   bool
+		want        string
+	}{
+		"project takes default on":      {project, "off", nil, named("off"), true, "on"},
+		"project takes default off":     {project, "on", nil, named("on"), false, "off"},
+		"app takes planned project on":  {app, "off", named("on"), named("off"), false, "on"},
+		"app takes planned project off": {app, "on", named("off"), named("on"), true, "off"},
+		"app takes stored project on":   {app, "on", nil, nil, false, "on"},
+		"app takes stored project off":  {app, "off", nil, nil, true, "off"},
+		"project setting is removed":    {app, "on", nil, named("on"), false, "off"},
+		"project inherits":              {app, "inherit", nil, nil, true, "on"},
+	} {
+		uuid := "p"
+		row := lyngbak.LogRoutingRow{}
+		if tc.target == app {
+			row.ProjectUUID = &uuid
+		}
+		if got := logSettingAfter(tc.target, row, &tc.stored, tc.plan, tc.state, tc.defaultOn); got != tc.want {
+			t.Errorf("%s: got %s", name, got)
+		}
+	}
 }

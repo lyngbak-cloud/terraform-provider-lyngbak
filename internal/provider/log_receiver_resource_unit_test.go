@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -687,14 +688,6 @@ func TestUnitLogReceiver_inheritOverOnGoesBeforeANewDestination(t *testing.T) {
 	f := newFakeLogAPI(t)
 	before := "  default_on = false\n  apps = { a1 = \"on\", a2 = \"off\" }\n"
 	after := "  default_on = false\n  projects = { p1 = \"on\" }\n"
-	values := func(body map[string]any) map[string]any {
-		out := map[string]any{}
-		for _, c := range body["cells"].([]any) {
-			cell := c.(map[string]any)
-			out[cell["uuid"].(string)] = cell["value"]
-		}
-		return out
-	}
 	logSteps(t,
 		resource.TestStep{Config: f.receiver(logEndpoint, logBasic, before)},
 		resource.TestStep{
@@ -708,10 +701,10 @@ func TestUnitLogReceiver_inheritOverOnGoesBeforeANewDestination(t *testing.T) {
 				if err := f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "off", "p1": "inherit"})(nil); err != nil {
 					t.Fatal(err)
 				}
-				if got := values(f.bodies[0]); !reflect.DeepEqual(got, map[string]any{"a1": "inherit"}) {
+				if got := sentCells(f.bodies[0]); !reflect.DeepEqual(got, map[string]any{"a1": "inherit"}) {
 					t.Fatalf("written before the destination = %v", got)
 				}
-				if got := values(f.bodies[2]); !reflect.DeepEqual(got, map[string]any{"a2": "inherit", "p1": "on"}) {
+				if got := sentCells(f.bodies[2]); !reflect.DeepEqual(got, map[string]any{"a2": "inherit", "p1": "on"}) {
 					t.Fatalf("written after the destination = %v", got)
 				}
 			},
@@ -741,9 +734,12 @@ func TestUnitLogReceiver_onlySettingsChangeInOneRequest(t *testing.T) {
 func TestUnitLogReceiver_revertAfterAFailedUpdate(t *testing.T) {
 	rotated := strings.Replace(logBasic, "hunter2-secret", "rotated", 1)
 	first := "  apps = { a1 = \"off\" }\n"
-	for name, tc := range map[string]struct{ request, reason string }{
-		"after the receiver": {"", `project\s+hobby\s+to\s+on`},
-		"at the receiver":    {"PATCH log_receivers/lr1", `refused\s+for\s+the\s+test`},
+	for name, tc := range map[string]struct {
+		request string
+		nth     int
+	}{
+		"after the receiver": {"PUT log_routing", 2},
+		"at the receiver":    {"PATCH log_receivers/lr1", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeLogAPI(t)
@@ -751,13 +747,9 @@ func TestUnitLogReceiver_revertAfterAFailedUpdate(t *testing.T) {
 			logSteps(t,
 				resource.TestStep{Config: before},
 				resource.TestStep{
-					PreConfig: f.do(func() {
-						if tc.request != "" {
-							f.failOn(tc.request, 1)
-						}
-					}),
-					Config:      f.receiver(logEndpoint, rotated, "  apps = { a1 = \"off\", a2 = \"off\" }\n  projects = { hobby = \"on\" }\n"),
-					ExpectError: regexp.MustCompile("(?s)" + tc.reason),
+					PreConfig:   f.do(func() { f.failOn(tc.request, tc.nth) }),
+					Config:      f.receiver(logEndpoint, rotated, "  apps = { a1 = \"on\", a2 = \"off\" }\n"),
+					ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`),
 				},
 				resource.TestStep{
 					Config:           before,
@@ -832,5 +824,167 @@ func TestUnitLogReceiver_repeatedSources(t *testing.T) {
 			Config:           cfg,
 			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
 		},
+	)
+}
+
+func sentCells(body map[string]any) map[string]any {
+	out := map[string]any{}
+	cells, _ := body["cells"].([]any)
+	for _, c := range cells {
+		cell := c.(map[string]any)
+		out[cell["uuid"].(string)] = cell["value"]
+	}
+	return out
+}
+
+func (f *fakeLogAPI) checkUpdate(early, late map[string]any, wentOff ...string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		want := []string{"PATCH log_receivers/lr1"}
+		sent := []map[string]any{{}}
+		if early != nil {
+			want, sent = append([]string{"PUT log_routing"}, want...), append([]map[string]any{early}, sent...)
+		}
+		if late != nil {
+			want, sent = append(want, "PUT log_routing"), append(sent, late)
+		}
+		if err := f.checkRequests(want...)(nil); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for i, cells := range sent {
+			if got := sentCells(f.bodies[i]); !reflect.DeepEqual(got, cells) {
+				return fmt.Errorf("settings in request %d = %v, want %v", i+1, got, cells)
+			}
+		}
+		if !slices.Equal(f.wentOff, wentOff) {
+			return fmt.Errorf("turned off = %q, want %q", f.wentOff, wentOff)
+		}
+		return nil
+	}
+}
+
+func TestUnitLogReceiver_movedOnStaysOn(t *testing.T) {
+	const quiet, app, project = "  default_on = false\n", "  apps = { a1 = \"on\" }\n", "  projects = { p1 = \"on\" }\n"
+	const all = "  apps = { a1 = \"on\", a2 = \"on\", far = \"on\", \"" + logTargetID + "\" = \"on\", \"" + logPrivateTargetID + "\" = \"on\" }\n  services = { s1 = \"on\" }\n"
+	on := map[string]any{"a1": "on", "a2": "on", "far": "on", "s1": "on", logTargetID: "on", logPrivateTargetID: "on"}
+	up := map[string]any{"p1": "inherit"}
+	for uuid := range on {
+		up[uuid] = "on"
+	}
+	for name, tc := range map[string]struct {
+		before, after string
+		stored        bool
+		early, late   map[string]any
+	}{
+		"app to project":        {quiet + app, quiet + project, false, nil, map[string]any{"a1": "inherit", "p1": "on"}},
+		"app to stored project": {quiet + app, quiet, true, nil, map[string]any{"a1": "inherit"}},
+		"project to apps":       {quiet + project, quiet + all, false, up, nil},
+		"app to default":        {quiet + app, "", false, nil, map[string]any{"a1": "inherit"}},
+		"default to apps":       {"", quiet + all, false, on, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeLogAPI(t)
+			after := f.receiver(logEndpoint, "  sources = [\"app\"]\n", tc.after)
+			logSteps(t,
+				resource.TestStep{Config: f.receiver(logEndpoint, tc.before)},
+				resource.TestStep{
+					PreConfig: func() {
+						if tc.stored {
+							f.setCell("project", "p1", "lr1", "on")()
+						}
+						f.do(func() { f.clearLog(); f.failOn("PATCH log_receivers/lr1", 1) })()
+					},
+					Config:      after,
+					ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`),
+				},
+				resource.TestStep{
+					PreConfig: func() {
+						if err := f.checkUpdate(tc.early, nil)(nil); err != nil {
+							t.Fatal(err)
+						}
+						f.do(f.clearLog)()
+					},
+					Config:           after,
+					ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+					Check:            f.checkUpdate(nil, tc.late),
+				},
+			)
+		})
+	}
+}
+
+func TestUnitLogReceiver_offBeforeAnyReceiverChange(t *testing.T) {
+	const quiet, on = "  default_on = false\n", "  apps = { a1 = \"on\" }\n"
+	index := func(config string) string { return strings.Replace(config, "logs-{app}", "other-{app}", 1) }
+	same := func(config string) string { return config }
+	for name, tc := range map[string]struct {
+		before, after string
+		change        func(string) string
+		early         map[string]any
+		wentOff       []string
+	}{
+		"turned on by default": {quiet, "  apps = { a1 = \"off\" }\n", same, map[string]any{"a1": "off"}, nil},
+		"enabled":              {"  enabled = false\n", "  apps = { a1 = \"off\" }\n", same, map[string]any{"a1": "off"}, []string{"a1"}},
+		"new credentials":      {quiet + on, quiet + logBasic, same, map[string]any{"a1": "inherit"}, []string{"a1"}},
+		"new index":            {quiet + on, quiet, index, map[string]any{"a1": "inherit"}, []string{"a1"}},
+		"more sources":         {quiet + on, quiet + "  sources = [\"app\", \"database\"]\n", same, map[string]any{"a1": "inherit"}, []string{"a1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeLogAPI(t)
+			logSteps(t,
+				resource.TestStep{Config: f.receiver(logEndpoint, tc.before)},
+				resource.TestStep{
+					PreConfig:        f.do(f.clearLog),
+					Config:           tc.change(f.receiver(logEndpoint, tc.after)),
+					ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+					Check:            f.checkUpdate(tc.early, nil, tc.wentOff...),
+				},
+			)
+		})
+	}
+}
+
+func TestUnitLogReceiver_newTargetAndAppOfAnotherRegion(t *testing.T) {
+	f := newFakeLogAPI(t)
+	app := f.receiver(logEndpoint, "  default_on = false\n  apps = { far = \"on\" }\n")
+	logSteps(t,
+		resource.TestStep{Config: app},
+		resource.TestStep{
+			PreConfig:        f.do(f.clearLog),
+			Config:           f.receiver(logTargetApp, "  default_on = false\n  projects = { p1 = \"on\" }\n"),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkUpdate(map[string]any{"far": "inherit"}, map[string]any{"p1": "on"}, "far"),
+		},
+		resource.TestStep{
+			PreConfig:        f.do(f.clearLog),
+			Config:           app,
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkUpdate(map[string]any{"p1": "inherit"}, map[string]any{"far": "on"}, "a1", "a2", "s1", "far", logTargetID, logPrivateTargetID),
+		},
+	)
+}
+
+func TestUnitLogReceiver_manyMovedOnsStayOn(t *testing.T) {
+	f := newFakeLogAPI(t)
+	f.rows = slices.DeleteFunc(f.rows, func(row *fakeLogRow) bool { return row.project == "p1" })
+	var apps strings.Builder
+	for i := range 1100 {
+		uuid := fmt.Sprintf("many%d", i)
+		f.rows = append(f.rows, &fakeLogRow{level: "app", uuid: uuid, name: uuid, project: "p1", region: "eu", storage: "inherit", cells: map[string]fakeCell{}})
+		fmt.Fprintf(&apps, "    %s = \"on\"\n", uuid)
+	}
+	project := f.receiver(logEndpoint, "  default_on = false\n  projects = { p1 = \"on\" }\n")
+	single := "  default_on = false\n  apps = {\n" + apps.String() + "  }\n"
+	stayedOn := func(*terraform.State) error {
+		if len(f.wentOff) > 0 {
+			return fmt.Errorf("%d apps were turned off", len(f.wentOff))
+		}
+		return nil
+	}
+	logSteps(t,
+		resource.TestStep{Config: project},
+		resource.TestStep{Config: f.receiver(logEndpoint, "  sources = [\"app\"]\n", single), Check: stayedOn},
+		resource.TestStep{Config: f.receiver(logEndpoint, "  sources = [\"app\"]\n", "  default_on = false\n  projects = { p1 = \"on\" }\n"), Check: stayedOn},
 	)
 }
