@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -116,6 +117,7 @@ func logReceiverSchema() schema.Schema {
 			"One that is removed from the configuration inherits again. Settings are not imported: after an import, the next apply writes the ones in the configuration. " +
 			"Manage each receiver in one resource only. If the same receiver is imported into two and both name the same project, app or service, each apply overwrites the other.\n\n" +
 			"A new app exists before its own setting is written, so with `default_on` or its project on, its first lines can be sent although it is set to `off` here. To keep them out, put the app in a project that is already `off`.\n\n" +
+			"When `target_app_id` changes in the same apply as an `on` that moves between a project and its apps or services, or to or from `default_on`, those apps and services can be off for a moment. Their new lines are then not sent, and lines still waiting for the receiver can be lost. Change the two in separate applies to avoid that.\n\n" +
 			"**Deleting and replacing.** Both delete the lines still waiting for the receiver. If a new receiver cannot be finished because a setting is refused, it is deleted again.\n\n" +
 			"**Free tier.** Logs of a free app or service are never sent. The platform turns every receiver off for it, which is not shown as a difference. " +
 			"`on` for a free app or service cannot apply yet: it gives a warning, stays in state, and is written by the first apply after an upgrade. " +
@@ -440,7 +442,35 @@ func freeLogWarning(target logTarget, name, detail string) diag.Diagnostic {
 		fmt.Sprintf("%s (%s) is on the free tier, whose logs are never sent to a log receiver. %s", name, target, detail))
 }
 
-func (r *logReceiverResource) changedCells(ctx context.Context, receiver string, plan, state map[logTarget]string) (first, last []lyngbak.LogRoutingSetting, diags diag.Diagnostics) {
+func logSettingAfter(target logTarget, row lyngbak.LogRoutingRow, stored *string, plan, state map[logTarget]string, defaultOn bool) string {
+	if target.level != "project" && row.ProjectUUID != nil {
+		project := logTarget{"project", *row.ProjectUUID}
+		if value, named := plan[project]; named {
+			return value
+		}
+		if _, removed := state[project]; !removed && stored != nil && *stored != logInherit {
+			return *stored
+		}
+	}
+	if defaultOn {
+		return logOn
+	}
+	return logOff
+}
+
+func logSettingGoesFirst(value, before, result, after string, newTarget bool) bool {
+	switch value {
+	case logOff:
+		return true
+	case logOn:
+		return result == logOn && !newTarget
+	}
+	return before == logOn && (after == logOff || newTarget)
+}
+
+func (r *logReceiverResource) changedCells(ctx context.Context, planned, current *logReceiverModel) (first, last []lyngbak.LogRoutingSetting, diags diag.Diagnostics) {
+	receiver, plan, state := current.ID.ValueString(), planned.cells(), current.cells()
+	newTarget := !planned.TargetAppID.Equal(current.TargetAppID)
 	changes := map[logTarget]string{}
 	for target := range state {
 		if _, kept := plan[target]; !kept {
@@ -475,11 +505,24 @@ func (r *logReceiverResource) changedCells(ctx context.Context, receiver string,
 			if !cell.Automatic && cell.Set != nil && *cell.Set == logOff {
 				diags.Append(freeLogWarning(target, row.Name, "Its off cannot be removed now and is still set after an upgrade."))
 			}
-		case value == logOff || value == logInherit && state[target] == logOn:
-			first = append(first, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
 		default:
-			last = append(last, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
+			var stored *string
+			if row.ProjectUUID != nil {
+				stored = rows[logTarget{"project", *row.ProjectUUID}].Cells[receiver].Set
+			}
+			after := logSettingAfter(target, row, stored, plan, state, planned.DefaultOn.ValueBool())
+			setting := lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value}
+			if logSettingGoesFirst(value, state[target], cell.Result, after, newTarget) {
+				first = append(first, setting)
+			} else {
+				last = append(last, setting)
+			}
 		}
+	}
+	for _, settings := range [][]lyngbak.LogRoutingSetting{first, last} {
+		slices.SortFunc(settings, func(a, b lyngbak.LogRoutingSetting) int {
+			return cmp.Or(-cmp.Compare(a.Value, b.Value), cmp.Compare(a.UUID, b.UUID))
+		})
 	}
 	return first, last, diags
 }
@@ -540,13 +583,12 @@ func (r *logReceiverResource) Create(ctx context.Context, req resource.CreateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	wanted := plan.cells()
-	offs, ons, diags := r.changedCells(ctx, "", wanted, nil)
+	offs, ons, diags := r.changedCells(ctx, &plan, &logReceiverModel{})
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	turnOnLast := plan.DefaultOn.ValueBool() && len(wanted) > 0
+	turnOnLast := plan.DefaultOn.ValueBool() && len(plan.cells()) > 0
 	created, err := r.client.LogReceivers.Create(ctx, &lyngbak.CreateLogReceiverRequest{
 		Name:          plan.Name.ValueString(),
 		Kind:          plan.Kind.ValueString(),
@@ -659,7 +701,7 @@ func (r *logReceiverResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	id := state.ID.ValueString()
-	first, last, diags := r.changedCells(ctx, id, plan.cells(), state.cells())
+	first, last, diags := r.changedCells(ctx, &plan, &state)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

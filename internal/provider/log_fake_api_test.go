@@ -64,6 +64,7 @@ type fakeLogAPI struct {
 	created   int
 	requests  []string
 	bodies    []map[string]any
+	wentOff   []string
 	namesOnly bool
 	refuse    int
 	refuseSay string
@@ -164,7 +165,7 @@ func (f *fakeLogAPI) setCell(level, uuid, receiver, value string) func() {
 }
 
 func (f *fakeLogAPI) clearLog() {
-	f.requests, f.bodies = nil, nil
+	f.requests, f.bodies, f.wentOff = nil, nil, nil
 }
 
 func (f *fakeLogAPI) count(prefix string) int {
@@ -398,6 +399,31 @@ func (f *fakeLogAPI) route(w http.ResponseWriter, in map[string]any) {
 	f.answer(w, 200, map[string]any{"cells": cells})
 }
 
+func (f *fakeLogAPI) result(row *fakeLogRow, receiver string) string {
+	if row.free {
+		return "off"
+	}
+	if cell, ok := row.cells[receiver]; ok {
+		return cell.value
+	}
+	if project := f.row("project", row.project); project != nil {
+		return f.result(project, receiver)
+	}
+	return map[bool]string{true: "on", false: "off"}[f.receivers[receiver].fields["default_on"].(bool)]
+}
+
+func (f *fakeLogAPI) workloadsOn() []string {
+	on := []string{}
+	for uuid := range f.receivers {
+		for _, row := range f.rows {
+			if row.region != "" && f.result(row, uuid) == "on" {
+				on = append(on, row.uuid)
+			}
+		}
+	}
+	return on
+}
+
 func (f *fakeLogAPI) matrix(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	only := query.Get("receiver_uuid")
@@ -421,7 +447,7 @@ func (f *fakeLogAPI) matrix(w http.ResponseWriter, r *http.Request) {
 			if only != "" && uuid != only {
 				continue
 			}
-			cell := map[string]any{"set": "inherit", "result": "on", "automatic": false}
+			cell := map[string]any{"set": "inherit", "result": f.result(row, uuid), "automatic": false}
 			if row.level == "workspace" {
 				cell["set"] = map[bool]string{true: "on", false: "off"}[receiver.fields["default_on"].(bool)]
 			} else if set, ok := row.cells[uuid]; ok {
@@ -429,7 +455,11 @@ func (f *fakeLogAPI) matrix(w http.ResponseWriter, r *http.Request) {
 			}
 			cells[uuid] = cell
 		}
-		rows = append(rows, map[string]any{"level": row.level, "uuid": row.uuid, "name": row.name, "free": row.free, "cells": cells})
+		shown := map[string]any{"level": row.level, "uuid": row.uuid, "name": row.name, "project_uuid": nil, "free": row.free, "cells": cells}
+		if row.project != "" {
+			shown["project_uuid"] = row.project
+		}
+		rows = append(rows, shown)
 	}
 	f.answer(w, 200, map[string]any{"receivers": []any{}, "rows": rows, "pagination": map[string]any{"page": page, "limit": limit, "total": len(f.rows)}})
 }
@@ -446,6 +476,15 @@ func (f *fakeLogAPI) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+path)
 		f.bodies = append(f.bodies, in)
+		before := f.workloadsOn()
+		defer func() {
+			after := f.workloadsOn()
+			for _, uuid := range before {
+				if !slices.Contains(after, uuid) {
+					f.wentOff = append(f.wentOff, uuid)
+				}
+			}
+		}()
 	}
 	request := r.Method + " " + path
 	if f.failNth[request]--; f.failNth[request] == 0 {

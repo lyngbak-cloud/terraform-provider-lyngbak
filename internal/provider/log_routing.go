@@ -42,7 +42,7 @@ func findLogRows(ctx context.Context, client *lyngbak.Client, receiver string, t
 			if row.Level == "workspace" {
 				target.uuid = ""
 			}
-			if missing[target] {
+			if missing[target] || row.Level == "project" {
 				found[target] = row
 				delete(missing, target)
 			}
