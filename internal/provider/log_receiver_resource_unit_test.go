@@ -988,3 +988,32 @@ func TestUnitLogReceiver_manyMovedOnsStayOn(t *testing.T) {
 		resource.TestStep{Config: f.receiver(logEndpoint, "  sources = [\"app\"]\n", "  default_on = false\n  projects = { p1 = \"on\" }\n"), Check: stayedOn},
 	)
 }
+
+func TestUnitLogReceiver_projectInheritsBeforeItsManyApps(t *testing.T) {
+	f := newFakeLogAPI(t)
+	f.rows = slices.DeleteFunc(f.rows, func(row *fakeLogRow) bool { return row.project == "p1" })
+	named := "  projects = { p1 = \"off\" }\n"
+	for _, level := range []string{"app", "service"} {
+		named += "  " + level + "s = {\n"
+		for i := range 600 {
+			uuid := fmt.Sprintf("%s%d", level, i)
+			f.rows = append(f.rows, &fakeLogRow{level: level, uuid: uuid, name: uuid, project: "p1", region: "eu", storage: "inherit", cells: map[string]fakeCell{}})
+			named += fmt.Sprintf("    %s = \"on\"\n", uuid)
+		}
+		named += "  }\n"
+	}
+	logSteps(t,
+		resource.TestStep{Config: f.receiver(logEndpoint, named)},
+		resource.TestStep{
+			PreConfig:        f.do(f.clearLog),
+			Config:           f.receiver(logEndpoint),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check: func(*terraform.State) error {
+				if len(f.requests) != 3 || len(f.wentOff) > 0 {
+					return fmt.Errorf("%d requests turned off %d apps and services", len(f.requests), len(f.wentOff))
+				}
+				return nil
+			},
+		},
+	)
+}
