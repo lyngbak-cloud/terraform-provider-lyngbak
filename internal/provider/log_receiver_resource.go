@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
@@ -25,6 +26,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/lyngbak-cloud/lyngbak-go"
 )
@@ -110,12 +112,16 @@ func logReceiverSchema() schema.Schema {
 		MarkdownDescription: "Sends the logs of a workspace to an OpenSearch or Elasticsearch you run or rent, and turns that on or off for single projects, apps and services. " +
 			"The closest setting wins: first the app or service, then its project, then `default_on` for the workspace.\n\n" +
 			"The workspace needs a paid app, service or resource. The token must be a personal API token with the `workspace:integrations` permission and access to every project; a workspace API token cannot hold that permission.\n\n" +
-			"**Projects, apps and services.** The resource manages only the ones named in `projects`, `apps` and `services`, and shows no difference for settings made elsewhere. " +
+			"**Projects, apps and services.** The resource manages only the ones named in `projects`, `apps` and `services`, and shows no difference for settings made elsewhere. A `null` value counts as not named. " +
 			"One that is removed from the configuration inherits again. Settings are not imported: after an import, the next apply writes the ones in the configuration. " +
 			"Manage each receiver in one resource only. If the same receiver is imported into two and both name the same project, app or service, each apply overwrites the other.\n\n" +
+			"A new app exists before its own setting is written, so with `default_on` or its project on, its first lines can be sent although it is set to `off` here. To keep them out, put the app in a project that is already `off`.\n\n" +
+			"**Deleting and replacing.** Both delete the lines still waiting for the receiver. If a new receiver cannot be finished because a setting is refused, it is deleted again.\n\n" +
 			"**Free tier.** Logs of a free app or service are never sent. The platform turns every receiver off for it, which is not shown as a difference. " +
 			"`on` for a free app or service cannot apply yet: it gives a warning, stays in state, and is written by the first apply after an upgrade. " +
-			"The platform's own off stays after an upgrade, so an `off` in the configuration is then written once more to make it your own setting.\n\n" +
+			"A project whose apps and services are all free cannot be set to `on`; the API refuses it. " +
+			"An app or service that was free stays off after an upgrade, also with `default_on`, until it is set to `on`. " +
+			"An `off` in the configuration is written once more after an upgrade, to make the platform's off your own setting.\n\n" +
 			"**Credentials.** The API never returns them, so they are kept from the configuration in the Terraform state; protect the state accordingly. " +
 			"No field except `type` can be imported or checked for changes made elsewhere, and that includes `username`, `region` and `service`.",
 		Attributes: map[string]schema.Attribute{
@@ -170,8 +176,11 @@ func logReceiverSchema() schema.Schema {
 			},
 			"target_app_id": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "UUID of an app of this workspace to send to instead of a public endpoint. It gets only the logs of its own region, and also receives the credentials. Needs `target_port` and `target_scheme`.",
-				Validators:          notEmpty,
+				MarkdownDescription: "UUID of an app of this workspace to send to instead of a public endpoint, in lowercase. It must run on a resource and not be attached to a private network, and gets only the logs of its own region. Logs of the app itself and of its stack are never sent to it. It also receives the credentials, wherever it is moved later, so whoever can deploy it can read them. Needs `target_port` and `target_scheme`.",
+				Validators: []validator.String{stringvalidator.RegexMatches(
+					regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`),
+					"must be a UUID in lowercase",
+				)},
 			},
 			"target_port": schema.Int64Attribute{
 				Optional:            true,
@@ -331,7 +340,9 @@ func (m *logReceiverModel) cells() map[logTarget]string {
 	out := map[logTarget]string{}
 	for level, values := range m.switches() {
 		for uuid, value := range values.Elements() {
-			out[logTarget{level, uuid}] = value.(types.String).ValueString()
+			if !value.IsNull() {
+				out[logTarget{level, uuid}] = value.(types.String).ValueString()
+			}
 		}
 	}
 	return out
@@ -406,7 +417,7 @@ func (m *logReceiverModel) fill(got *lyngbak.LogReceiver) error {
 	m.Kind = types.StringValue(got.Kind)
 	m.Enabled = types.BoolPointerValue(got.Enabled)
 	m.DefaultOn = types.BoolPointerValue(got.DefaultOn)
-	m.Sources = stringSetFromAPI(got.Sources)
+	m.Sources = stringSetFromAPI(slices.Compact(slices.Sorted(slices.Values(got.Sources))))
 	m.Endpoint = types.StringPointerValue(got.Endpoint)
 	m.TargetAppID = types.StringPointerValue(got.TargetAppUUID)
 	m.TargetPort = int64FromAPI(got.TargetPort)
@@ -429,7 +440,7 @@ func freeLogWarning(target logTarget, name, detail string) diag.Diagnostic {
 		fmt.Sprintf("%s (%s) is on the free tier, whose logs are never sent to a log receiver. %s", name, target, detail))
 }
 
-func (r *logReceiverResource) changedCells(ctx context.Context, receiver string, plan, state map[logTarget]string) (offs, others []lyngbak.LogRoutingSetting, diags diag.Diagnostics) {
+func (r *logReceiverResource) changedCells(ctx context.Context, receiver string, plan, state map[logTarget]string) (first, last []lyngbak.LogRoutingSetting, diags diag.Diagnostics) {
 	changes := map[logTarget]string{}
 	for target := range state {
 		if _, kept := plan[target]; !kept {
@@ -464,26 +475,62 @@ func (r *logReceiverResource) changedCells(ctx context.Context, receiver string,
 			if !cell.Automatic && cell.Set != nil && *cell.Set == logOff {
 				diags.Append(freeLogWarning(target, row.Name, "Its off cannot be removed now and is still set after an upgrade."))
 			}
-		case value == logOff:
-			offs = append(offs, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
+		case value == logOff || value == logInherit && state[target] == logOn:
+			first = append(first, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
 		default:
-			others = append(others, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
+			last = append(last, lyngbak.LogRoutingSetting{Level: target.level, UUID: target.uuid, Value: value})
 		}
 	}
-	return offs, others, diags
+	return first, last, diags
 }
 
-func (r *logReceiverResource) writeCells(ctx context.Context, receiver string, cells []lyngbak.LogRoutingSetting) diag.Diagnostics {
+func (m *logReceiverModel) setCells(cells []lyngbak.LogRoutingSetting) {
+	for level, values := range m.switches() {
+		elements := values.Elements()
+		changed := false
+		for _, cell := range cells {
+			if cell.Level != level {
+				continue
+			}
+			changed = true
+			if cell.Value == logInherit {
+				delete(elements, cell.UUID)
+			} else {
+				elements[cell.UUID] = types.StringValue(cell.Value)
+			}
+		}
+		if changed {
+			*values = types.MapValueMust(types.StringType, elements)
+		}
+	}
+}
+
+func (r *logReceiverResource) writeCells(ctx context.Context, current *logReceiverModel, state *tfsdk.State, cells []lyngbak.LogRoutingSetting) diag.Diagnostics {
 	var diags diag.Diagnostics
 	for i := range cells {
-		cells[i].Column = receiver
+		cells[i].Column = current.ID.ValueString()
 	}
 	for chunk := range slices.Chunk(cells, logPageSize) {
 		if _, err := r.client.LogRouting.Update(ctx, &lyngbak.UpdateLogRoutingRequest{Cells: chunk}); err != nil {
 			diags.AddError("Unable to set where the log receiver is on", explainLogError(err).Error())
-			break
+			return diags
 		}
+		current.setCells(chunk)
+		diags.Append(state.Set(ctx, current)...)
 	}
+	return diags
+}
+
+func (r *logReceiverResource) discard(ctx context.Context, id string, state *tfsdk.State) diag.Diagnostics {
+	var diags diag.Diagnostics
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := r.client.LogReceivers.Delete(ctx, id); err != nil && !lyngbak.IsNotFound(err) {
+		diags.AddError("Unable to delete the unfinished log receiver",
+			fmt.Sprintf("Log receiver %s was created but not finished, and could not be deleted. The next apply replaces it. %s", id, explainLogError(err)))
+		return diags
+	}
+	state.RemoveResource(ctx)
 	return diags
 }
 
@@ -493,17 +540,18 @@ func (r *logReceiverResource) Create(ctx context.Context, req resource.CreateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	offs, others, diags := r.changedCells(ctx, "", plan.cells(), nil)
+	wanted := plan.cells()
+	offs, ons, diags := r.changedCells(ctx, "", wanted, nil)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	turnOnLater := plan.DefaultOn.ValueBool() && len(offs) > 0
+	turnOnLast := plan.DefaultOn.ValueBool() && len(wanted) > 0
 	created, err := r.client.LogReceivers.Create(ctx, &lyngbak.CreateLogReceiverRequest{
 		Name:          plan.Name.ValueString(),
 		Kind:          plan.Kind.ValueString(),
 		Enabled:       boolPtr(plan.Enabled),
-		DefaultOn:     lyngbak.Ptr(plan.DefaultOn.ValueBool() && !turnOnLater),
+		DefaultOn:     lyngbak.Ptr(plan.DefaultOn.ValueBool() && !turnOnLast),
 		Sources:       lyngbak.Ptr(stringSetValues(plan.Sources)),
 		Endpoint:      plan.Endpoint.ValueString(),
 		TargetAppUUID: plan.TargetAppID.ValueString(),
@@ -518,20 +566,28 @@ func (r *logReceiverResource) Create(ctx context.Context, req resource.CreateReq
 		resp.Diagnostics.Append(diagFromError("Unable to create log receiver", explainLogError(err))...)
 		return
 	}
-	if err := plan.fill(created); err != nil {
+	current := plan
+	for _, values := range current.switches() {
+		*values = types.MapNull(types.StringType)
+	}
+	if err := current.fill(created); err != nil {
 		resp.Diagnostics.AddError("Unable to create log receiver", err.Error())
+		resp.Diagnostics.Append(r.discard(ctx, created.UUID, &resp.State)...)
 		return
 	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &current)...)
+	resp.Diagnostics.Append(r.writeCells(ctx, &current, &resp.State, append(offs, ons...))...)
+	if !resp.Diagnostics.HasError() && turnOnLast {
+		if _, err := r.client.LogReceivers.Update(ctx, created.UUID, &lyngbak.UpdateLogReceiverRequest{DefaultOn: lyngbak.Ptr(true)}); err != nil {
+			resp.Diagnostics.Append(diagFromUpdateError("Unable to turn on the log receiver for the workspace", explainLogError(err))...)
+		}
+	}
+	if resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(r.discard(ctx, created.UUID, &resp.State)...)
+		return
+	}
+	plan.ID = current.ID
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	resp.Diagnostics.Append(r.writeCells(ctx, created.UUID, append(offs, others...))...)
-	if resp.Diagnostics.HasError() || !turnOnLater {
-		return
-	}
-	if _, err := r.client.LogReceivers.Update(ctx, created.UUID, &lyngbak.UpdateLogReceiverRequest{DefaultOn: lyngbak.Ptr(true)}); err != nil {
-		resp.Diagnostics.Append(diagFromUpdateError("Unable to turn on the log receiver for the workspace", explainLogError(err))...)
-		return
-	}
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("default_on"), true)...)
 }
 
 func (m *logReceiverModel) refreshCells(rows map[logTarget]lyngbak.LogRoutingRow) diag.Diagnostics {
@@ -546,6 +602,8 @@ func (m *logReceiverModel) refreshCells(rows map[logTarget]lyngbak.LogRoutingRow
 			row := rows[target]
 			cell, found := row.Cells[m.ID.ValueString()]
 			switch {
+			case value.IsNull():
+				kept[uuid] = value
 			case !found:
 			case row.Free:
 				kept[uuid] = value
@@ -601,27 +659,34 @@ func (r *logReceiverResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 	id := state.ID.ValueString()
-	offs, others, diags := r.changedCells(ctx, id, plan.cells(), state.cells())
+	first, last, diags := r.changedCells(ctx, id, plan.cells(), state.cells())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.writeCells(ctx, id, offs)...)
+	want := plan.updateRequest()
+	if reflect.DeepEqual(want, state.updateRequest()) {
+		first, last = append(first, last...), nil
+		want = nil
+	}
+	resp.Diagnostics.Append(r.writeCells(ctx, &state, &resp.State, first)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if want := plan.updateRequest(); !reflect.DeepEqual(want, state.updateRequest()) {
+	if want != nil {
 		updated, err := r.client.LogReceivers.Update(ctx, id, want)
 		if err != nil {
 			resp.Diagnostics.Append(diagFromUpdateError("Unable to update log receiver", explainLogError(err))...)
 			return
 		}
-		if err := plan.fill(updated); err != nil {
+		state.Credentials = plan.Credentials
+		if err := state.fill(updated); err != nil {
 			resp.Diagnostics.AddError("Unable to update log receiver", err.Error())
 			return
 		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	}
-	resp.Diagnostics.Append(r.writeCells(ctx, id, others)...)
+	resp.Diagnostics.Append(r.writeCells(ctx, &state, &resp.State, last)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}

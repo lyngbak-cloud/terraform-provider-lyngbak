@@ -1,6 +1,11 @@
 resource "lyngbak_log_storage" "workspace" {
   scope = "workspace"
   value = "off"
+
+  depends_on = [
+    lyngbak_log_receiver.search,
+    lyngbak_log_storage.web,
+  ]
 }
 
 resource "lyngbak_log_storage" "web" {
