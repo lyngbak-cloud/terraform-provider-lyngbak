@@ -44,9 +44,12 @@ func logStorageSchema() schema.Schema {
 			"The closest setting wins: first the app or service, then its project, then the workspace.\n\n" +
 			"~> With storage off, the platform does not keep new lines and they cannot be read back later. If no log receiver is on for them either, those logs are kept nowhere. " +
 			"The provider does not check this. Lines stored before stay until their retention ends, and build logs are always stored.\n\n" +
+			"Terraform changes unrelated resources in any order. When storage is turned off because the logs go elsewhere, add `depends_on` with the log receiver and every `on` below that scope, as in the example. " +
+			"Storage is then turned off only after they are in place, and turned on again before they are destroyed. " +
+			"While a receiver is replaced, storage stays off and new lines are kept nowhere.\n\n" +
 			"Destroying the resource lets the project, app or service inherit again, and turns storage back on for the workspace. " +
 			"Use one resource per scope: two for the same scope overwrite each other.\n\n" +
-			"Logs of a free app or service are always stored, so setting its storage to `on` or `off` fails. " +
+			"Logs of a free app or service are always stored, so setting its storage to `on` or `off` fails. So does `off` for a project whose apps and services are all free. " +
 			"An `off` set before a downgrade to the free tier has no effect until an upgrade, which gives a warning.\n\n" +
 			"The token must be a personal API token with the `workspace:integrations` permission; a workspace API token cannot hold it. The workspace scope also needs access to every project.",
 		Attributes: map[string]schema.Attribute{

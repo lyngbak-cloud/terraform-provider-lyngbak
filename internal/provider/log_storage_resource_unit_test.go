@@ -3,6 +3,7 @@ package provider_test
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -116,6 +117,7 @@ func TestUnitLogStorage_freeTier(t *testing.T) {
 	cfg := f.storage("app", "a1", "off")
 	logSteps(t,
 		resource.TestStep{Config: f.storage("app", "free1", "off"), ExpectError: regexp.MustCompile(`(?s)app\s+free1\s+to\s+off:\s+Log\s+storage\s+cannot\s+be\s+turned\s+off`)},
+		resource.TestStep{Config: f.storage("project", "hobby", "off"), ExpectError: regexp.MustCompile(`(?s)project\s+hobby\s+to\s+off:.*paid\s+application`)},
 		resource.TestStep{Config: cfg},
 		resource.TestStep{PreConfig: f.setFree("a1", true), Config: cfg, ConfigPlanChecks: expectNothing, Check: f.checkStorage("app", "a1", "off")},
 	)
@@ -157,4 +159,27 @@ func TestUnitLogStorage_moveFromTwin(t *testing.T) {
 			return resource.TestCheckResourceAttr(addr, "value", "off")
 		}),
 	})
+}
+
+func TestUnitLogStorage_offWaitsForTheReceiver(t *testing.T) {
+	f := newFakeLogAPI(t)
+	storage := strings.TrimPrefix(f.storage("workspace", "", "off"), f.provider())
+	cfg := f.receiver(logEndpoint, "  apps = { a1 = \"on\" }\n") + strings.Replace(storage, "}\n", "  depends_on = [lyngbak_log_receiver.t]\n}\n", 1)
+	f.failOn("PATCH log_receivers/lr1", 1)
+	logSteps(t,
+		resource.TestStep{Config: cfg, ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`)},
+		resource.TestStep{
+			PreConfig: func() {
+				if err := f.checkStorage("workspace", "ws1", "on")(nil); err != nil {
+					t.Fatal(err)
+				}
+				f.do(f.clearLog)()
+			},
+			Config: cfg,
+			Check:  f.checkStorage("workspace", "ws1", "off"),
+		},
+	)
+	if n := len(f.requests); n < 2 || f.requests[n-2] != "PUT log_routing" || f.requests[n-1] != "DELETE log_receivers/lr2" {
+		t.Fatalf("destroy order = %q", f.requests)
+	}
 }

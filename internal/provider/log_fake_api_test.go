@@ -18,6 +18,11 @@ const (
 	fakeFreeCell    = "The logs of a free application or service are always stored and never sent to a log receiver."
 	fakeFreeStorage = "Log storage cannot be turned off for an application or service on free compute or on the free plan."
 	fakeUnknownRow  = "This workspace has no such project, application or service with logs of its own."
+	fakeNothingPaid = "A log receiver can be turned on once there is a paid application, service or resource here."
+	fakeOtherRegion = "This log receiver cannot be turned on for an application or service in this region."
+
+	logTargetID        = "0b8f4c1e-6f0a-4c57-9b1c-2f7f5d1a9e01"
+	logPrivateTargetID = "0b8f4c1e-6f0a-4c57-9b1c-2f7f5d1a9e02"
 )
 
 var (
@@ -39,7 +44,10 @@ type fakeCell struct {
 
 type fakeLogRow struct {
 	level, uuid, name string
+	project           string
+	region            string
 	free              bool
+	attached          bool
 	storage           string
 	cells             map[string]fakeCell
 }
@@ -59,18 +67,32 @@ type fakeLogAPI struct {
 	namesOnly bool
 	refuse    int
 	refuseSay string
+	failNth   map[string]int
 	server    *httptest.Server
 }
 
 func newFakeLogAPI(t *testing.T) *fakeLogAPI {
-	row := func(level, uuid string, free bool) *fakeLogRow {
-		return &fakeLogRow{level: level, uuid: uuid, name: "name of " + uuid, free: free, storage: "inherit", cells: map[string]fakeCell{}}
-	}
-	f := &fakeLogAPI{receivers: map[string]*fakeLogReceiver{}, rows: []*fakeLogRow{
-		row("workspace", "ws1", false), row("project", "p1", false), row("app", "a1", false), row("app", "a2", false),
-		row("app", "free1", true), row("service", "s1", false),
+	f := &fakeLogAPI{receivers: map[string]*fakeLogReceiver{}, failNth: map[string]int{}, rows: []*fakeLogRow{
+		{level: "workspace", uuid: "ws1", storage: "on"},
+		{level: "project", uuid: "p1"},
+		{level: "app", uuid: "a1", project: "p1", region: "eu"},
+		{level: "app", uuid: "a2", project: "p1", region: "eu"},
+		{level: "app", uuid: "free1", project: "p1", region: "eu", free: true},
+		{level: "service", uuid: "s1", project: "p1", region: "eu"},
+		{level: "project", uuid: "hobby"},
+		{level: "app", uuid: "free2", project: "hobby", region: "eu", free: true},
+		{level: "project", uuid: "empty"},
+		{level: "app", uuid: "far", project: "p1", region: "us"},
+		{level: "app", uuid: "unplaced", project: "p1"},
+		{level: "app", uuid: logTargetID, project: "p1", region: "eu"},
+		{level: "app", uuid: logPrivateTargetID, project: "p1", region: "eu", attached: true},
 	}}
-	f.rows[0].storage = "on"
+	for _, row := range f.rows {
+		row.name, row.cells = "name of "+row.uuid, map[string]fakeCell{}
+		if row.storage == "" {
+			row.storage = "inherit"
+		}
+	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
 	return f
@@ -91,6 +113,33 @@ func (f *fakeLogAPI) row(level, uuid string) *fakeLogRow {
 		}
 	}
 	return nil
+}
+
+func (f *fakeLogAPI) failOn(request string, nth int) {
+	f.failNth[request] = nth
+}
+
+func (f *fakeLogAPI) paid(row *fakeLogRow) bool {
+	if row.region != "" {
+		return !row.free
+	}
+	if row.level == "app" || row.level == "service" {
+		return false
+	}
+	found, paid, anywhere := false, false, false
+	for _, other := range f.rows {
+		if other.region == "" {
+			continue
+		}
+		anywhere = anywhere || !other.free
+		if other.project == row.uuid {
+			found, paid = true, paid || !other.free
+		}
+	}
+	if found {
+		return paid
+	}
+	return anywhere
 }
 
 func (f *fakeLogAPI) stopFree(row *fakeLogRow) {
@@ -186,6 +235,11 @@ func (f *fakeLogAPI) save(r *fakeLogReceiver, in map[string]any) map[string][]st
 				settings[name] = value
 			}
 		case "credentials":
+		case "target_app_uuid":
+			next[k] = v
+			if uuid, ok := v.(string); ok {
+				next[k] = strings.ToLower(uuid)
+			}
 		default:
 			next[k] = v
 		}
@@ -218,8 +272,19 @@ func (f *fakeLogAPI) save(r *fakeLogReceiver, in map[string]any) map[string][]st
 	if strings.Contains(endpoint, "internal") {
 		fail("endpoint", "must not point to an internal address")
 	}
-	if target != "" && f.row("app", target) == nil {
-		fail("target_app_uuid", "must be an application of this workspace that runs on a resource")
+	if target != "" && target != r.fields["target_app_uuid"] {
+		switch app := f.row("app", target); {
+		case app == nil || app.region == "":
+			fail("target_app_uuid", "must be an application of this workspace that runs on a resource")
+		case app.attached:
+			fail("target_app_uuid", "must not be attached to a private network")
+		default:
+			for _, row := range f.rows {
+				if uuid, _ := r.fields["uuid"].(string); row.region != "" && row.region != app.region && row.cells[uuid].value == "on" {
+					fail("target_app_uuid", "is in another region than an application or service this log receiver is turned on for, which needs a public endpoint")
+				}
+			}
+		}
 	}
 	if target != "" && next["target_port"] == nil {
 		fail("target_port", "is not a number")
@@ -258,6 +323,8 @@ func (f *fakeLogAPI) refusal(row *fakeLogRow, column, value string) string {
 			return fakeFreeStorage
 		case row.free && value == "on":
 			return fakeFreeCell
+		case value == "off" && row.region == "" && !f.paid(row) && row.level != "app":
+			return "Log storage can be turned off once there is a paid application, service or resource here."
 		}
 		return ""
 	}
@@ -271,6 +338,17 @@ func (f *fakeLogAPI) refusal(row *fakeLogRow, column, value string) string {
 	if row.free && value != "off" && value != current {
 		return fakeFreeCell
 	}
+	if value != "on" || current == "on" {
+		return ""
+	}
+	if !f.paid(row) {
+		return fakeNothingPaid
+	}
+	if target, _ := f.receivers[column].fields["target_app_uuid"].(string); target != "" && row.region != "" {
+		if app := f.row("app", target); app != nil && app.region != row.region {
+			return fakeOtherRegion
+		}
+	}
 	return ""
 }
 
@@ -281,8 +359,19 @@ func (f *fakeLogAPI) route(w http.ResponseWriter, in map[string]any) {
 		return
 	}
 	refused := []any{}
+	given := map[string]bool{}
 	for _, c := range cells {
 		cell := c.(map[string]any)
+		if !slices.Contains([]any{"on", "off", "inherit"}, cell["value"]) {
+			f.answer(w, 400, map[string]any{"error": "cells[0][value] does not have a valid value"})
+			return
+		}
+		place := fmt.Sprint(cell["level"], cell["uuid"], cell["column"])
+		if given[place] {
+			f.answer(w, 422, map[string]any{"error": "This setting is given twice."})
+			return
+		}
+		given[place] = true
 		row := f.row(cell["level"].(string), cell["uuid"].(string))
 		if reason := f.refusal(row, cell["column"].(string), cell["value"].(string)); reason != "" {
 			cell["error"] = reason
@@ -357,6 +446,11 @@ func (f *fakeLogAPI) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+path)
 		f.bodies = append(f.bodies, in)
+	}
+	request := r.Method + " " + path
+	if f.failNth[request]--; f.failNth[request] == 0 {
+		f.answer(w, 422, map[string]any{"error": "refused for the test"})
+		return
 	}
 	if f.refuse != 0 {
 		f.answer(w, f.refuse, map[string]any{"error": f.refuseSay})

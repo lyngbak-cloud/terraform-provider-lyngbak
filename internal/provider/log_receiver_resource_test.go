@@ -98,3 +98,18 @@ func TestLogStorageFreeTierWarning(t *testing.T) {
 	require(t, !resp.Diagnostics.HasError() && resp.Diagnostics.WarningsCount() == 1 && strings.Contains(resp.Diagnostics[0].Detail(), "hobby (app a)"))
 	require(t, !resp.State.Raw.IsNull())
 }
+
+func TestDiscardLogReceiverAfterCancel(t *testing.T) {
+	deleted := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deleted = r.Method == http.MethodDelete && r.URL.Path == "/api/v1/log_receivers/lr1"
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	r := &logReceiverResource{base{client: lyngbak.New("x", lyngbak.WithBaseURL(server.URL))}}
+	s := logReceiverSchema()
+	state := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require(t, !r.discard(ctx, "lr1", &state).HasError() && deleted)
+}

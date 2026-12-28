@@ -18,7 +18,7 @@ import (
 const (
 	logReceiverAddr = "lyngbak_log_receiver.t"
 	logEndpoint     = "  endpoint = \"https://search.example.test:9200\"\n"
-	logTargetApp    = "  target_app_id = \"a1\"\n  target_port = 9200\n  target_scheme = \"http\"\n"
+	logTargetApp    = "  target_app_id = \"" + logTargetID + "\"\n  target_port = 9200\n  target_scheme = \"http\"\n"
 	logBasic        = "  credentials = {\n    type = \"basic\"\n    username = \"writer-name\"\n    password = \"hunter2-secret\"\n  }\n"
 )
 
@@ -162,7 +162,7 @@ func TestUnitLogReceiver_destination(t *testing.T) {
 			resource.TestCheckResourceAttr(logReceiverAddr, "ca_certificate", "PEM\n"),
 		), logEndpoint, "  ca_certificate = \"PEM\\n\"\n  tls_server_name = \"search\"\n"),
 		step(resource.ComposeAggregateTestCheckFunc(
-			resource.TestCheckResourceAttr(logReceiverAddr, "target_app_id", "a1"),
+			resource.TestCheckResourceAttr(logReceiverAddr, "target_app_id", logTargetID),
 			resource.TestCheckResourceAttr(logReceiverAddr, "target_port", "9200"),
 			resource.TestCheckNoResourceAttr(logReceiverAddr, "endpoint"),
 			cleared("endpoint", "ca_certificate", "tls_server_name"),
@@ -504,7 +504,8 @@ func TestUnitLogReceiver_validation(t *testing.T) {
 	}{
 		"no destination":     {nil, both},
 		"two destinations":   {[]string{logEndpoint, logTargetApp}, both},
-		"target without":     {[]string{"  target_app_id = \"a1\"\n"}, `target_port`},
+		"target without":     {[]string{"  target_app_id = \"" + logTargetID + "\"\n"}, `target_port`},
+		"uppercase target":   {[]string{strings.Replace(logTargetApp, logTargetID, strings.ToUpper(logTargetID), 1)}, `lowercase`},
 		"port with endpoint": {[]string{logEndpoint, "  target_port = 1\n"}, `target_app_id`},
 		"http endpoint":      {[]string{"  endpoint = \"http://x.example.test\"\n"}, `https\s+URL`},
 		"source":             {[]string{logEndpoint, "  sources = [\"build\"]\n"}, `build`},
@@ -564,4 +565,272 @@ func TestUnitLogReceiver_moveFromTwin(t *testing.T) {
 			return resource.TestCheckResourceAttr(addr, "credentials.password", "hunter2-secret")
 		}),
 	})
+}
+
+func (f *fakeLogAPI) checkOneReceiver() resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if len(f.receivers) != 1 {
+			return fmt.Errorf("receivers left = %d, want 1", len(f.receivers))
+		}
+		return nil
+	}
+}
+
+func (f *fakeLogAPI) stored(t *testing.T, uuid, field string) any {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	receiver := f.receivers[uuid]
+	if receiver == nil {
+		t.Fatalf("receiver %s does not exist", uuid)
+	}
+	return receiver.fields[field]
+}
+
+func (f *fakeLogAPI) wantRequests(t *testing.T, want ...string) {
+	t.Helper()
+	if err := f.checkRequests(want...)(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitLogReceiver_refusedSettingLeavesNoReceiver(t *testing.T) {
+	region := strings.Replace(logTargetApp, "  target_port", "  default_on = false\n  target_port", 1)
+	for name, tc := range map[string]struct {
+		parts  []string
+		reason string
+	}{
+		"free project": {[]string{logEndpoint, "  projects = { hobby = \"on\" }\n"}, `project\s+hobby\s+to\s+on:.*paid\s+application`},
+		"no resource":  {[]string{logEndpoint, "  apps = { unplaced = \"on\" }\n"}, `app\s+unplaced\s+to\s+on`},
+		"other region": {[]string{region, "  apps = { far = \"on\" }\n"}, `app\s+far\s+to\s+on:.*region`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeLogAPI(t)
+			logSteps(t,
+				resource.TestStep{Config: f.receiver(tc.parts...), ExpectError: regexp.MustCompile("(?s)" + tc.reason)},
+				resource.TestStep{
+					PreConfig: func() {
+						f.wantRequests(t, "POST log_receivers", "PUT log_routing", "DELETE log_receivers/lr1")
+						if f.bodies[0]["default_on"] != false {
+							t.Fatalf("created on for the workspace: %v", f.bodies[0])
+						}
+					},
+					Config:           f.receiver(tc.parts[0]),
+					ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionCreate),
+				},
+			)
+		})
+	}
+}
+
+func TestUnitLogReceiver_failedTurnOnLeavesNoReceiver(t *testing.T) {
+	f := newFakeLogAPI(t)
+	cfg := f.receiver(logEndpoint, "  apps = { a1 = \"off\" }\n")
+	f.failOn("PATCH log_receivers/lr1", 1)
+	logSteps(t,
+		resource.TestStep{Config: cfg, ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`)},
+		resource.TestStep{
+			PreConfig: func() {
+				f.wantRequests(t, "POST log_receivers", "PUT log_routing", "PATCH log_receivers/lr1", "DELETE log_receivers/lr1")
+			},
+			Config:           cfg,
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionCreate),
+			Check:            resource.TestCheckResourceAttr(logReceiverAddr, "default_on", "true"),
+		},
+	)
+}
+
+func TestUnitLogReceiver_failedCleanUpKeepsItOffAndInState(t *testing.T) {
+	f := newFakeLogAPI(t)
+	cfg := f.receiver(logEndpoint, "  apps = { a1 = \"on\", a2 = \"off\" }\n")
+	f.failOn("PUT log_routing", 1)
+	f.failOn("DELETE log_receivers/lr1", 1)
+	logSteps(t,
+		resource.TestStep{Config: cfg, ExpectError: regexp.MustCompile(`(?s)refused\s+for\s+the\s+test.*could\s+not\s+be\s+deleted`)},
+		resource.TestStep{
+			PreConfig: func() {
+				if f.stored(t, "lr1", "default_on") != false {
+					t.Fatal("the receiver is on for the workspace")
+				}
+			},
+			Config:           cfg,
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionReplace),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(logReceiverAddr, "id", "lr2"),
+				f.checkOneReceiver(),
+				f.checkCells("lr2", map[string]string{"a1": "on", "a2": "off"}),
+			),
+		},
+	)
+}
+
+func TestUnitLogReceiver_failedOffStopsTheUpdate(t *testing.T) {
+	f := newFakeLogAPI(t)
+	after := f.receiver(logTargetApp, logBasic, "  apps = { a2 = \"off\" }\n")
+	logSteps(t,
+		resource.TestStep{Config: f.receiver(logEndpoint, logBasic)},
+		resource.TestStep{
+			PreConfig:   f.do(func() { f.clearLog(); f.failOn("PUT log_routing", 1) }),
+			Config:      after,
+			ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`),
+		},
+		resource.TestStep{
+			PreConfig:        func() { f.wantRequests(t, "PUT log_routing") },
+			Config:           after,
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkCells("lr1", map[string]string{"a2": "off"}),
+		},
+	)
+}
+
+func TestUnitLogReceiver_inheritOverOnGoesBeforeANewDestination(t *testing.T) {
+	f := newFakeLogAPI(t)
+	before := "  default_on = false\n  apps = { a1 = \"on\", a2 = \"off\" }\n"
+	after := "  default_on = false\n  projects = { p1 = \"on\" }\n"
+	values := func(body map[string]any) map[string]any {
+		out := map[string]any{}
+		for _, c := range body["cells"].([]any) {
+			cell := c.(map[string]any)
+			out[cell["uuid"].(string)] = cell["value"]
+		}
+		return out
+	}
+	logSteps(t,
+		resource.TestStep{Config: f.receiver(logEndpoint, logBasic, before)},
+		resource.TestStep{
+			PreConfig:   f.do(func() { f.clearLog(); f.failOn("PUT log_routing", 2) }),
+			Config:      f.receiver(logTargetApp, logBasic, after),
+			ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`),
+		},
+		resource.TestStep{
+			PreConfig: func() {
+				f.wantRequests(t, "PUT log_routing", "PATCH log_receivers/lr1", "PUT log_routing")
+				if err := f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "off", "p1": "inherit"})(nil); err != nil {
+					t.Fatal(err)
+				}
+				if got := values(f.bodies[0]); !reflect.DeepEqual(got, map[string]any{"a1": "inherit"}) {
+					t.Fatalf("written before the destination = %v", got)
+				}
+				if got := values(f.bodies[2]); !reflect.DeepEqual(got, map[string]any{"a2": "inherit", "p1": "on"}) {
+					t.Fatalf("written after the destination = %v", got)
+				}
+			},
+			Config:           f.receiver(logTargetApp, logBasic, after),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "inherit", "p1": "on"}),
+		},
+	)
+}
+
+func TestUnitLogReceiver_onlySettingsChangeInOneRequest(t *testing.T) {
+	f := newFakeLogAPI(t)
+	logSteps(t,
+		resource.TestStep{Config: f.receiver(logEndpoint, "  default_on = false\n  apps = { a1 = \"on\", a2 = \"off\" }\n")},
+		resource.TestStep{
+			PreConfig:        f.do(f.clearLog),
+			Config:           f.receiver(logEndpoint, "  default_on = false\n  projects = { p1 = \"on\" }\n  services = { s1 = \"off\" }\n"),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				f.checkRequests("PUT log_routing"),
+				f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "inherit", "p1": "on", "s1": "off"}),
+			),
+		},
+	)
+}
+
+func TestUnitLogReceiver_revertAfterAFailedUpdate(t *testing.T) {
+	rotated := strings.Replace(logBasic, "hunter2-secret", "rotated", 1)
+	first := "  apps = { a1 = \"off\" }\n"
+	for name, tc := range map[string]struct{ request, reason string }{
+		"after the receiver": {"", `project\s+hobby\s+to\s+on`},
+		"at the receiver":    {"PATCH log_receivers/lr1", `refused\s+for\s+the\s+test`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeLogAPI(t)
+			before := f.receiver(logEndpoint, logBasic, first)
+			logSteps(t,
+				resource.TestStep{Config: before},
+				resource.TestStep{
+					PreConfig: f.do(func() {
+						if tc.request != "" {
+							f.failOn(tc.request, 1)
+						}
+					}),
+					Config:      f.receiver(logEndpoint, rotated, "  apps = { a1 = \"off\", a2 = \"off\" }\n  projects = { hobby = \"on\" }\n"),
+					ExpectError: regexp.MustCompile("(?s)" + tc.reason),
+				},
+				resource.TestStep{
+					Config:           before,
+					ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						f.checkCredentials("lr1", map[string]any{"type": "basic", "username": "writer-name", "password": "hunter2-secret"}),
+						f.checkCells("lr1", map[string]string{"a1": "off", "a2": "inherit"}),
+					),
+				},
+			)
+		})
+	}
+}
+
+func TestUnitLogReceiver_failedDeleteKeepsState(t *testing.T) {
+	f := newFakeLogAPI(t)
+	cfg := f.receiver(logEndpoint)
+	logSteps(t,
+		resource.TestStep{Config: cfg},
+		resource.TestStep{
+			PreConfig:   f.do(func() { f.failOn("DELETE log_receivers/lr1", 1) }),
+			Config:      cfg,
+			Destroy:     true,
+			ExpectError: regexp.MustCompile(`refused\s+for\s+the\s+test`),
+		},
+		resource.TestStep{Config: cfg, ConfigPlanChecks: expectNothing, Check: resource.TestCheckResourceAttr(logReceiverAddr, "id", "lr1")},
+	)
+}
+
+func TestUnitLogReceiver_targetRules(t *testing.T) {
+	f := newFakeLogAPI(t)
+	logSteps(t,
+		resource.TestStep{
+			Config:      f.receiver(strings.Replace(logTargetApp, logTargetID, logPrivateTargetID, 1)),
+			ExpectError: regexp.MustCompile(`(?s)must\s+not\s+be\s+attached\s+to\s+a\s+private\s+network`),
+		},
+		resource.TestStep{Config: f.receiver(logEndpoint, "  apps = { far = \"on\" }\n")},
+		resource.TestStep{
+			Config:      f.receiver(logTargetApp, "  apps = { far = \"on\" }\n"),
+			ExpectError: regexp.MustCompile(`(?s)is\s+in\s+another\s+region`),
+		},
+		resource.TestStep{
+			Config:           f.receiver(logTargetApp),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkCells("lr1", map[string]string{"far": "inherit"}),
+		},
+	)
+}
+
+func TestUnitLogReceiver_nullIsNotNamed(t *testing.T) {
+	f := newFakeLogAPI(t)
+	quiet := f.receiver(logEndpoint, "  apps = { a1 = null, a2 = \"off\" }\n")
+	logSteps(t,
+		resource.TestStep{Config: quiet, ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionCreate), Check: f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "off"})},
+		resource.TestStep{PreConfig: f.setCell("app", "a1", "lr1", "on"), Config: quiet, ConfigPlanChecks: expectNothing},
+		resource.TestStep{
+			Config:           f.receiver(logEndpoint, "  apps = { a1 = \"off\", a2 = \"off\" }\n"),
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+			Check:            f.checkCells("lr1", map[string]string{"a1": "off"}),
+		},
+		resource.TestStep{Config: quiet, ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate), Check: f.checkCells("lr1", map[string]string{"a1": "inherit", "a2": "off"})},
+	)
+}
+
+func TestUnitLogReceiver_repeatedSources(t *testing.T) {
+	f := newFakeLogAPI(t)
+	cfg := f.receiver(logEndpoint, "  sources = [\"app\"]\n")
+	logSteps(t,
+		resource.TestStep{Config: cfg},
+		resource.TestStep{
+			PreConfig:        f.do(func() { f.receivers["lr1"].fields["sources"] = []any{"app", "worker", "app"} }),
+			Config:           cfg,
+			ConfigPlanChecks: expectAction(logReceiverAddr, plancheck.ResourceActionUpdate),
+		},
+	)
 }
