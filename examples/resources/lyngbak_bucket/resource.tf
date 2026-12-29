@@ -8,3 +8,10 @@ resource "lyngbak_bucket" "assets" {
   resource_id = lyngbak_resource.main.id
   visibility  = "private_access"
 }
+
+# Without a resource, on Usage Billing: charged for the data it holds.
+resource "lyngbak_bucket" "uploads" {
+  label       = "uploads"
+  billing     = "pay_per_use"
+  region_code = "eu"
+}

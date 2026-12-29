@@ -67,7 +67,7 @@ func appAllowConnectionsStep(ctx context.Context, c *lyngbak.Client, uuid string
 func appSchema() schema.Schema {
 	useState := []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()}
 	s := schema.Schema{
-		MarkdownDescription: "Manages a Miget app running on a compute resource. The app must listen on port 5000, which receives public traffic.",
+		MarkdownDescription: "Manages a Miget app, on a compute resource or without one on Usage Billing or in an enterprise contract's pool. The app must listen on port 5000, which receives public traffic.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -97,10 +97,13 @@ func appSchema() schema.Schema {
 				MarkdownDescription: "UUID of the project the app belongs to. Changing it moves the app in place.",
 			},
 			"resource_id": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "UUID of the compute resource the app runs on. Changing it replaces the app.",
+				Optional:            true,
+				MarkdownDescription: "UUID of the compute resource the app runs on. Required unless `billing` is `pay_per_use` or `workspace_pool`, and not used then. Changing it replaces the app.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
+			"billing": billingAttribute("app"),
+			"size":    sizeAttribute("app"),
+			"tier":    tierAttribute("app"),
 			"builder": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
@@ -164,11 +167,7 @@ func appSchema() schema.Schema {
 				MarkdownDescription: "Platform-assigned public URL.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"region_code": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "Region code of the compute resource.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
+			"region_code": placementRegionAttribute("app"),
 			"wait_for_running": schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
@@ -382,6 +381,7 @@ func (r *appResource) Create(ctx context.Context, req resource.CreateRequest, re
 	}
 	var current appModel
 	resp.Diagnostics.Append(appFromAPI(ctx, settled, &current)...)
+	current.Size = plan.Size // write-only; the create already applied it
 	resp.Diagnostics.Append(r.converge(ctx, timeout, created.UUID, plan, current, appModel{})...)
 	if resp.Diagnostics.HasError() {
 		return

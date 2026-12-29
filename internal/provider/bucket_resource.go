@@ -23,10 +23,11 @@ import (
 )
 
 var (
-	_ resource.ResourceWithConfigure   = &bucketResource{}
-	_ resource.ResourceWithImportState = &bucketResource{}
-	_ resource.ResourceWithMoveState   = &bucketResource{}
-	_ resource.ResourceWithModifyPlan  = &bucketResource{}
+	_ resource.ResourceWithConfigure      = &bucketResource{}
+	_ resource.ResourceWithImportState    = &bucketResource{}
+	_ resource.ResourceWithMoveState      = &bucketResource{}
+	_ resource.ResourceWithModifyPlan     = &bucketResource{}
+	_ resource.ResourceWithValidateConfig = &bucketResource{}
 )
 
 const bucketGiB = 1 << 30
@@ -43,6 +44,7 @@ type bucketModel struct {
 	ID             types.String         `tfsdk:"id"`
 	Label          types.String         `tfsdk:"label"`
 	ResourceID     types.String         `tfsdk:"resource_id"`
+	Billing        types.String         `tfsdk:"billing"`
 	ProjectID      types.String         `tfsdk:"project_id"`
 	Visibility     types.String         `tfsdk:"visibility"`
 	DiskSize       types.Float64        `tfsdk:"disk_size"`
@@ -73,7 +75,7 @@ func bucketSchema() schema.Schema {
 		return a
 	}
 	return schema.Schema{
-		MarkdownDescription: "Manages a Miget S3-compatible object storage bucket.",
+		MarkdownDescription: "Manages a Miget S3-compatible object storage bucket, on a compute resource or without one on Usage Billing or in an enterprise contract's pool.",
 		Attributes: map[string]schema.Attribute{
 			"id": stableComputed("Bucket UUID."),
 			"label": schema.StringAttribute{
@@ -81,10 +83,11 @@ func bucketSchema() schema.Schema {
 				MarkdownDescription: "Bucket label (display name).",
 			},
 			"resource_id": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "UUID of the compute resource the bucket is attached to. Changing it replaces the bucket.",
+				Optional:            true,
+				MarkdownDescription: "UUID of the compute resource the bucket is attached to. Required unless `billing` is `pay_per_use` or `workspace_pool`, and not used then. Changing it replaces the bucket.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
+			"billing": billingAttribute("bucket"),
 			"project_id": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
@@ -100,7 +103,7 @@ func bucketSchema() schema.Schema {
 			"disk_size": schema.Float64Attribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Disk allocation in GiB. When omitted the API allocates `0.1` and the value is not managed afterwards. It can be changed in place but not below the space already used.",
+				MarkdownDescription: "Disk allocation in GiB. When omitted the API allocates `0.1` and the value is not managed afterwards. It can be changed in place but not below the space already used. A bucket on Usage Billing is charged for the data it holds, measured every hour; this is the most it may hold.",
 				PlanModifiers:       []planmodifier.Float64{float64planmodifier.UseStateForUnknown()},
 			},
 			"policy": schema.StringAttribute{
@@ -116,7 +119,7 @@ func bucketSchema() schema.Schema {
 			"state":           schema.StringAttribute{Computed: true, MarkdownDescription: "Bucket state: `pending`, `active`, `blocked` or `failed`."},
 			"s3_endpoint":     stableComputed("S3 endpoint URL."),
 			"public_endpoint": schema.StringAttribute{Computed: true, MarkdownDescription: "Public URL of the bucket. Set only when `visibility` is `public_access`."},
-			"region_code":     stableComputed("Region code of the compute resource."),
+			"region_code":     placementRegionAttribute("bucket"),
 			"s3_access_key":   secret("S3 access key."),
 			"s3_secret_key":   secret("S3 secret key."),
 		},
@@ -132,6 +135,10 @@ func (r *bucketResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 
 func (r *bucketResource) MoveState(context.Context) []resource.StateMover {
 	return moveFromTwin(r.providerType, r.suffix, bucketSchema(), 0)
+}
+
+func (r *bucketResource) ValidateConfig(_ context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	resp.Diagnostics.Append(validatePlacement(req.Config, "bucket")...)
 }
 
 func (r *bucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -168,7 +175,8 @@ func (m *bucketModel) fill(ctx context.Context, b *lyngbak.Bucket, imported bool
 	var diags diag.Diagnostics
 	m.ID = types.StringValue(b.UUID)
 	m.Label = types.StringValue(b.Label)
-	m.ResourceID = types.StringValue(b.ResourceID)
+	m.ResourceID = stringOrNull(&b.ResourceID)
+	m.Billing = keepBilling(m.Billing, b.Billing)
 	m.ProjectID = types.StringPointerValue(b.ProjectID)
 	m.Visibility = types.StringValue(b.Visibility)
 	m.DiskSize = diskSizeFromQuota(m.DiskSize, b.QuotaBytes)
@@ -176,7 +184,7 @@ func (m *bucketModel) fill(ctx context.Context, b *lyngbak.Bucket, imported bool
 	m.State = types.StringValue(b.State)
 	m.S3Endpoint = types.StringValue(b.S3Endpoint)
 	m.PublicEndpoint = stringOrNull(&b.PublicEndpoint)
-	m.RegionCode = types.StringValue(b.RegionCode)
+	m.RegionCode = keepRegion(m.RegionCode, b.RegionCode)
 	m.S3AccessKey = types.StringValue(b.S3AccessKey)
 	m.S3SecretKey = types.StringValue(b.S3SecretKey)
 	managed := imported || !m.Policy.IsNull()
@@ -234,6 +242,8 @@ func (r *bucketResource) Create(ctx context.Context, req resource.CreateRequest,
 	created, err := r.client.Buckets.Create(ctx, &lyngbak.CreateBucketRequest{
 		Label:      plan.Label.ValueString(),
 		ResourceID: plan.ResourceID.ValueString(),
+		Billing:    plan.Billing.ValueString(),
+		RegionCode: plan.RegionCode.ValueString(),
 		ProjectID:  plan.ProjectID.ValueString(),
 		Visibility: plan.Visibility.ValueString(),
 		DiskSize:   float64Ptr(plan.DiskSize),

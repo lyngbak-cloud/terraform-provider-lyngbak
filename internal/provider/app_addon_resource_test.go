@@ -215,16 +215,16 @@ func TestAddonValidateConfig(t *testing.T) {
 func TestServiceValidateConfig(t *testing.T) {
 	s := serviceSchema()
 	r := newServiceResource("lyngbak").(resource.ResourceWithValidateConfig)
-	require(t, len(dataStoreErrors(t, r, s, map[string]tftypes.Value{"service_type": dsStr("shared_storage"), "mount_point": dsStr("/data")})) == 0)
+	require(t, len(dataStoreErrors(t, r, s, map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("shared_storage"), "mount_point": dsStr("/data")})) == 0)
 	for _, c := range []struct {
 		values map[string]tftypes.Value
 		want   string
 	}{
-		{map[string]tftypes.Value{"service_type": dsStr("shared_storage"), "cpu_size": dsNum(0.1)}, "cpu_size"},
-		{map[string]tftypes.Value{"service_type": dsStr("shared_storage"), "instances": dsNum(3)}, "instances"},
-		{map[string]tftypes.Value{"service_type": dsStr("postgres"), "mount_point": dsStr("/data")}, "mount_point"},
-		{map[string]tftypes.Value{"service_type": dsStr("postgres"), "storage_access": dsStr("RWX")}, "storage_access"},
-		{map[string]tftypes.Value{"service_type": dsStr("shared_storage")}, "mount_point is required for shared_storage services"},
+		{map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("shared_storage"), "cpu_size": dsNum(0.1)}, "cpu_size"},
+		{map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("shared_storage"), "instances": dsNum(3)}, "instances"},
+		{map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("postgres"), "mount_point": dsStr("/data")}, "mount_point"},
+		{map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("postgres"), "storage_access": dsStr("RWX")}, "storage_access"},
+		{map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("shared_storage")}, "mount_point is required for shared_storage services"},
 	} {
 		errs := strings.Join(dataStoreErrors(t, r, s, c.values), "\n")
 		if !strings.Contains(errs, c.want) {
@@ -235,9 +235,9 @@ func TestServiceValidateConfig(t *testing.T) {
 
 func TestServiceValidateConfigMountPointUnknown(t *testing.T) {
 	r := newServiceResource("lyngbak").(resource.ResourceWithValidateConfig)
-	unknown := map[string]tftypes.Value{"service_type": dsStr("shared_storage"), "mount_point": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}
+	unknown := map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("shared_storage"), "mount_point": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}
 	require(t, len(dataStoreErrors(t, r, serviceSchema(), unknown)) == 0)
-	pg := map[string]tftypes.Value{"service_type": dsStr("postgres")}
+	pg := map[string]tftypes.Value{"resource_id": dsStr("r"), "service_type": dsStr("postgres")}
 	require(t, len(dataStoreErrors(t, r, serviceSchema(), pg)) == 0)
 }
 

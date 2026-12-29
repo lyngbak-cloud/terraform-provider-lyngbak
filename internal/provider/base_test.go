@@ -20,6 +20,8 @@ func TestDiagFromError_payment(t *testing.T) {
 	require(t, strings.Contains(d[0].Detail(), "ord-1") && strings.Contains(d[0].Detail(), "waiting for payment") && !strings.Contains(d[0].Detail(), "import"))
 	d = diagFromUpdateError("Unable to update app", &lyngbak.APIError{StatusCode: 422, Errors: []string{"bad"}})
 	require(t, strings.Contains(d[0].Detail(), "bad"))
+	d = diagFromError("Unable to create app", &lyngbak.APIError{StatusCode: 422, Errors: []string{"Complete the checkout, then create it again."}, Body: []byte(`{"errors":"Complete the checkout, then create it again.","checkout_url":"https://c.example/y"}`)})
+	require(t, strings.Contains(d[0].Detail(), "https://c.example/y") && strings.Contains(d[0].Detail(), "terraform apply again") && !strings.Contains(d[0].Detail(), "import"))
 }
 
 func TestSplitID(t *testing.T) {

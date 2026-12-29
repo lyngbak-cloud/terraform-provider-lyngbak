@@ -28,6 +28,6 @@ func keepRegion(prior types.String, got string) types.String {
 // Writing the same region the other way updates in place; only another region replaces.
 func requiresReplaceIfOtherRegion() planmodifier.String {
 	return stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-		resp.RequiresReplace = !req.ConfigValue.IsNull() && !sameRegion(req.StateValue.ValueString(), req.PlanValue.ValueString())
+		resp.RequiresReplace = !req.ConfigValue.IsNull() && !req.StateValue.IsNull() && !sameRegion(req.StateValue.ValueString(), req.PlanValue.ValueString())
 	}, "Moving to another region replaces it.", "Moving to another region replaces it.")
 }

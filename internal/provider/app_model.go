@@ -16,6 +16,9 @@ type appModel struct {
 	Label            types.String   `tfsdk:"label"`
 	ProjectID        types.String   `tfsdk:"project_id"`
 	ResourceID       types.String   `tfsdk:"resource_id"`
+	Billing          types.String   `tfsdk:"billing"`
+	Size             types.String   `tfsdk:"size"`
+	Tier             types.String   `tfsdk:"tier"`
 	Builder          types.String   `tfsdk:"builder"`
 	RAMSize          types.Float64  `tfsdk:"ram_size"`
 	CPUSize          types.Float64  `tfsdk:"cpu_size"`
@@ -61,7 +64,8 @@ func appFromAPI(_ context.Context, a *lyngbak.App, m *appModel) diag.Diagnostics
 	m.Name = types.StringValue(a.Name)
 	m.Label = types.StringValue(a.Label)
 	m.ProjectID = types.StringValue(a.ProjectID)
-	m.ResourceID = types.StringValue(a.ResourceID)
+	m.ResourceID = stringOrNull(&a.ResourceID)
+	m.Billing = keepBilling(m.Billing, a.Billing)
 	m.Builder = types.StringValue(a.Builder)
 	m.RAMSize = types.Float64Value(a.RAMSize)
 	m.CPUSize = types.Float64Value(a.CPUSize)
@@ -73,7 +77,7 @@ func appFromAPI(_ context.Context, a *lyngbak.App, m *appModel) diag.Diagnostics
 	m.State = types.StringValue(a.State)
 	m.InternalURL = types.StringPointerValue(a.InternalURL)
 	m.PublicURL = types.StringPointerValue(a.PublicURL)
-	m.RegionCode = types.StringValue(a.Region.Code)
+	m.RegionCode = keepRegion(m.RegionCode, a.Region.Code)
 	if m.WaitForRunning.IsNull() {
 		m.WaitForRunning = types.BoolValue(false)
 	}
@@ -87,6 +91,10 @@ func appCreateRequest(_ context.Context, m appModel) (*lyngbak.CreateAppRequest,
 		Label:            m.Label.ValueString(),
 		ProjectID:        m.ProjectID.ValueString(),
 		ResourceID:       m.ResourceID.ValueString(),
+		Billing:          m.Billing.ValueString(),
+		RegionCode:       m.RegionCode.ValueString(),
+		Size:             m.Size.ValueString(),
+		Tier:             m.Tier.ValueString(),
 		Builder:          m.Builder.ValueString(),
 		RAMSize:          float64Ptr(m.RAMSize),
 		CPUSize:          float64Ptr(m.CPUSize),
@@ -117,6 +125,9 @@ func appUpdateRequest(plan, state appModel) *lyngbak.UpdateAppRequest {
 	}
 	if float64Changed(plan.CPUSize, state.CPUSize) {
 		out.CPUSize = float64Ptr(plan.CPUSize)
+	}
+	if knownString(plan.Size) && !plan.Size.Equal(state.Size) {
+		out.Size = plan.Size.ValueString()
 	}
 	if !plan.PrivateAccess.Equal(state.PrivateAccess) {
 		out.PrivateAccess = boolPtr(plan.PrivateAccess)
