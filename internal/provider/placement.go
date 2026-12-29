@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -59,14 +60,29 @@ func placementRegionAttribute(noun string) schema.StringAttribute {
 func sizeAttribute(noun string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Optional:            true,
-		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, a size code from `GET /api/v1/workspace/pay_per_use/sizes`, for example `hobby-1c-2g`. It sets `cpu_size` and `ram_size`, which cannot be configured then. Changing it resizes the " + noun + " in place within its CPU class; the API refuses a size of the other class, which takes a new " + noun + " (see `tier`). Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, a size code from `GET /api/v1/workspace/pay_per_use/sizes`, for example `hobby-1c-2g`. It sets `cpu_size` and `ram_size`, which cannot be configured then. Changing it resizes the " + noun + " in place within its CPU class; changing it to a size of the other class (`hobby-` to `pro-` or back) replaces the " + noun + ". Setting it where it was empty, as after import or on the default size, never replaces, and the API refuses a size of the other class then. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			from, to := sizeClass(req.StateValue.ValueString()), sizeClass(req.PlanValue.ValueString())
+			resp.RequiresReplace = from != "" && to != "" && from != to
+		}, "Changing to a size of the other CPU class replaces it.", "Changing to a size of the other CPU class replaces it.")},
 	}
+}
+
+// shortcut: the class is read from the code's prefix, as the API names its sizes (free runs on shared CPU); revisit if the API adds a class.
+func sizeClass(size string) string {
+	switch {
+	case size == "free" || strings.HasPrefix(size, "hobby-"):
+		return "hobby"
+	case strings.HasPrefix(size, "pro-"):
+		return "pro"
+	}
+	return ""
 }
 
 func tierAttribute(noun string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Optional:            true,
-		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, the CPU class: `hobby` (shared CPU, the default) or `pro` (dedicated). A `size` implies its class, so this is only needed for the default size of `pro`. Changing it between `hobby` and `pro` replaces the " + noun + "; setting it where it was empty, as after import, or removing it does not. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, the CPU class: `hobby` (shared CPU, the default) or `pro` (dedicated). A `size` implies its class, so this is only needed for the default size of `pro`. Set with `size`, it must be the size's class. Changing it between `hobby` and `pro` replaces the " + noun + "; setting it where it was empty, as after import, or removing it does not. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
 		Validators:          []validator.String{stringvalidator.OneOf("hobby", "pro")},
 		PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 			resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.IsNull()
@@ -101,6 +117,10 @@ func validatePlacement(cfg tfsdk.Config, noun string) diag.Diagnostics {
 	refuse("resource_id", fmt.Sprintf("`resource_id` is not used with billing `%s`: the %s runs without a resource.", billing, noun))
 	for _, n := range []string{"cpu_size", "ram_size"} {
 		refuse(n, fmt.Sprintf("A %s with billing `%s` takes `size`, not `cpu_size` and `ram_size`.", noun, billing))
+	}
+	size, _ := c.str("size")
+	if tier, ok := c.str("tier"); ok && sizeClass(size) != "" && sizeClass(size) != tier {
+		diags.AddAttributeError(path.Root("tier"), "Conflicting tier", fmt.Sprintf("`size` %s is a %s size, so `tier` cannot be %s. A size implies its class: leave `tier` out.", size, sizeClass(size), tier))
 	}
 	return diags
 }

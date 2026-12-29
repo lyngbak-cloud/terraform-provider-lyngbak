@@ -70,6 +70,7 @@ func TestPlacementValidateConfig(t *testing.T) {
 		}{
 			{map[string]tftypes.Value{"resource_id": dsStr("r"), "size": dsStr("hobby-1c-2g")}, "`size` is only used with billing"},
 			{map[string]tftypes.Value{"resource_id": dsStr("r"), "tier": dsStr("pro")}, "`tier` is only used with billing"},
+			{map[string]tftypes.Value{"billing": dsStr("pay_per_use"), "size": dsStr("hobby-1c-2g"), "tier": dsStr("pro")}, "`size` hobby-1c-2g is a hobby size"},
 			{map[string]tftypes.Value{"billing": dsStr("pay_per_use"), "cpu_size": dsNum(0.5)}, "takes `size`, not `cpu_size` and `ram_size`"},
 			{map[string]tftypes.Value{"billing": dsStr("workspace_pool"), "ram_size": dsNum(512)}, "takes `size`, not `cpu_size` and `ram_size`"},
 		} {
@@ -108,6 +109,17 @@ func TestPlacementReplaces(t *testing.T) {
 	require(t, run(tier, s("hobby"), s("pro")))
 	require(t, !run(tier, null, s("pro")))
 	require(t, !run(tier, s("pro"), null))
+
+	size := sizeAttribute("app").PlanModifiers[0]
+	require(t, run(size, s("hobby-1c-2g"), s("pro-1c-2g")))
+	require(t, run(size, s("pro-2c-4g"), s("hobby-2c-4g")))
+	require(t, run(size, s("free"), s("pro-1c-2g")))
+	require(t, !run(size, s("hobby-1c-2g"), s("hobby-2c-4g")))
+	require(t, !run(size, s("pro-1c-2g"), s("pro-4c-8g")))
+	require(t, !run(size, s("free"), s("hobby-1c-2g")))
+	require(t, !run(size, null, s("pro-1c-2g")))
+	require(t, !run(size, s("pro-1c-2g"), null))
+	require(t, !run(size, s("hobby-1c-2g"), types.StringUnknown()))
 
 	region := serviceSchema().Attributes["region_code"].(schema.StringAttribute).PlanModifiers[0]
 	require(t, !run(region, null, s("eu")))
