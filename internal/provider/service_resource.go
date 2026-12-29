@@ -37,12 +37,16 @@ type serviceModel struct {
 	ServiceType          types.String `tfsdk:"service_type"`
 	ProjectID            types.String `tfsdk:"project_id"`
 	ResourceID           types.String `tfsdk:"resource_id"`
+	Billing              types.String `tfsdk:"billing"`
+	RegionCode           types.String `tfsdk:"region_code"`
+	Size                 types.String `tfsdk:"size"`
+	Tier                 types.String `tfsdk:"tier"`
 	EnvironmentVariables types.Bool   `tfsdk:"environment_variables"`
 }
 
 var serviceUnsupported = map[string][]string{
 	"postgres":       {"mount_point", "storage_access"},
-	"shared_storage": {"postgres_version", "ram_size", "cpu_size", "public_access", "instances", "backup_enabled", "scheduled_backup", "environment_variables"},
+	"shared_storage": {"postgres_version", "ram_size", "cpu_size", "size", "tier", "public_access", "instances", "backup_enabled", "scheduled_backup", "environment_variables"},
 }
 
 func serviceSchema() schema.Schema {
@@ -63,10 +67,18 @@ func serviceSchema() schema.Schema {
 		MarkdownDescription: "Project UUID. Changing it moves the service to the other project in place.",
 	}
 	attrs["resource_id"] = schema.StringAttribute{
-		Required:            true,
-		MarkdownDescription: "UUID of the compute resource the service runs on. Changing it replaces the service.",
+		Optional:            true,
+		MarkdownDescription: "UUID of the compute resource the service runs on. Required unless `billing` is `pay_per_use` or `workspace_pool`, and not used then. Changing it replaces the service.",
 		PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 	}
+	attrs["billing"] = billingAttribute("service")
+	attrs["region_code"] = schema.StringAttribute{
+		Optional:            true,
+		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, the region code, for example `eu`; the long code, such as `eu-east-1`, works too. When omitted the API picks a region the workspace already runs in, or the first active region. Changing it to another region replaces the service; setting or removing it does not. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		PlanModifiers:       []planmodifier.String{requiresReplaceIfOtherRegion()},
+	}
+	attrs["size"] = sizeAttribute("service")
+	attrs["tier"] = tierAttribute("service")
 	attrs["mount_point"] = replaceComputedString("Default container mount path of the shared storage, for example `/data`; apps mount it there unless a mount sets its own. Required for `shared_storage` (the API rejects the request without it); not supported for `postgres`. Changing it replaces the service.")
 	attrs["storage_access"] = replaceComputedString("Storage access mode. Shared storage is always `RWX`. Changing it replaces the service. Shared storage only.", stringvalidator.OneOf("RWX"))
 	attrs["environment_variables"] = schema.BoolAttribute{
@@ -74,7 +86,7 @@ func serviceSchema() schema.Schema {
 		MarkdownDescription: "Add the connection variables to the project's environment. Only applied when the service is created; changing it later has no effect on the service. Write-only: the API does not return it, so it is kept from the configuration and is empty after import. PostgreSQL only.",
 	}
 	return schema.Schema{
-		MarkdownDescription: "Manages a Miget service: a standalone PostgreSQL database or a shared storage volume that apps mount with the `_service_mount` resource.",
+		MarkdownDescription: "Manages a Miget service: a standalone PostgreSQL database or a shared storage volume that apps mount with the `_service_mount` resource. It runs on a compute resource, or without one on Usage Billing or in an enterprise contract's pool.",
 		Attributes:          attrs,
 		Blocks:              dataStoreBlocks(),
 	}
@@ -90,6 +102,7 @@ func (r *serviceResource) MoveState(context.Context) []resource.StateMover {
 
 func (r *serviceResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	resp.Diagnostics.Append(validateDataStore(req.Config, "service", "service_type", serviceUnsupported)...)
+	resp.Diagnostics.Append(validatePlacement(req.Config, "service")...)
 	c := newDataStoreConfig(req.Config)
 	if kind, ok := c.str("service_type"); ok && kind == "shared_storage" {
 		if v, present := c["mount_point"]; present && v.IsNull() {
@@ -100,6 +113,7 @@ func (r *serviceResource) ValidateConfig(ctx context.Context, req resource.Valid
 
 func (r *serviceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planConnectionDetails(ctx, req, resp)
+	planSizeChange(ctx, req, resp)
 }
 
 func (m serviceModel) createRequest() *lyngbak.CreateServiceRequest {
@@ -107,6 +121,10 @@ func (m serviceModel) createRequest() *lyngbak.CreateServiceRequest {
 		ServiceType:          m.ServiceType.ValueString(),
 		ProjectID:            m.ProjectID.ValueString(),
 		ResourceID:           m.ResourceID.ValueString(),
+		Billing:              m.Billing.ValueString(),
+		RegionCode:           m.RegionCode.ValueString(),
+		Size:                 m.Size.ValueString(),
+		Tier:                 m.Tier.ValueString(),
 		Label:                m.Label.ValueString(),
 		RAMSize:              float64Ptr(m.RAMSize),
 		DiskSize:             float64Ptr(m.DiskSize),
@@ -140,7 +158,8 @@ func (m *serviceModel) fill(ctx context.Context, s *lyngbak.Service, cpu types.F
 	m.ID = types.StringValue(s.UUID)
 	m.ServiceType = types.StringValue(s.ServiceType)
 	m.ProjectID = types.StringValue(s.ProjectID)
-	m.ResourceID = types.StringValue(s.ResourceID)
+	m.ResourceID = stringOrNull(&s.ResourceID)
+	m.Billing = keepBilling(m.Billing, s.Billing)
 	m.Label = types.StringValue(s.Label)
 	m.Name = types.StringValue(s.Name)
 	m.State = types.StringValue(s.State)
@@ -201,6 +220,9 @@ func (r *serviceResource) converge(ctx context.Context, timeout time.Duration, i
 	}
 	if knownChanged(plan.ProjectID, current.ProjectID) {
 		body.ProjectID, changed = plan.ProjectID.ValueString(), true
+	}
+	if knownChanged(plan.Size, current.Size) {
+		body.Size, changed = plan.Size.ValueString(), true
 	}
 	if changed {
 		if _, err := r.client.Services.Update(ctx, id, &body); err != nil {

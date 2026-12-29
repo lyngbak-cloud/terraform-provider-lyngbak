@@ -173,7 +173,7 @@ func TestPortsSkipFixedPort(t *testing.T) {
 
 	validate := func(ports ...portModel) bool {
 		s := appSchema()
-		req := resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: appTFValue(t, appModel{Ports: portsToSet(ports)})}}
+		req := resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: appTFValue(t, appModel{ResourceID: types.StringValue("r"), Ports: portsToSet(ports)})}}
 		var resp resource.ValidateConfigResponse
 		(&appResource{}).ValidateConfig(context.Background(), req, &resp)
 		return !resp.Diagnostics.HasError()

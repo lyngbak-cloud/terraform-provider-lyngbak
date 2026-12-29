@@ -45,7 +45,7 @@ func TestBucketSchema(t *testing.T) {
 	}
 	rid, ok := s.Attributes["resource_id"].(schema.StringAttribute)
 	require(t, ok)
-	require(t, rid.Required)
+	require(t, rid.Optional && !rid.Required)
 	require(t, len(rid.PlanModifiers) == 1)
 	policy, ok := s.Attributes["policy"].(schema.StringAttribute)
 	require(t, ok)

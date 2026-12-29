@@ -137,7 +137,7 @@ func TestModifyPlan_autoDeployDisabledClearsBranch(t *testing.T) {
 func validateAppConfig(t *testing.T, d deploymentModel) diag.Diagnostics {
 	t.Helper()
 	s := appSchema()
-	req := resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: appTFValue(t, appModel{Deployment: &d})}}
+	req := resource.ValidateConfigRequest{Config: tfsdk.Config{Schema: s, Raw: appTFValue(t, appModel{ResourceID: types.StringValue("r"), Deployment: &d})}}
 	var resp resource.ValidateConfigResponse
 	(&appResource{}).ValidateConfig(context.Background(), req, &resp)
 	return resp.Diagnostics

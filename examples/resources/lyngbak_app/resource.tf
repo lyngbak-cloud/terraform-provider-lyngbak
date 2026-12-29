@@ -30,3 +30,14 @@ resource "lyngbak_app" "web" {
     { internal_port = 8080, protocol = "tcp", public = false },
   ]
 }
+
+# Without a resource, on Usage Billing. On an enterprise contract, use
+# billing = "workspace_pool" to draw from the contract's pool instead.
+resource "lyngbak_app" "worker" {
+  label        = "worker"
+  service_name = "worker"
+  project_id   = lyngbak_project.main.id
+  billing      = "pay_per_use"
+  region_code  = "eu"
+  size         = "hobby-1c-2g"
+}

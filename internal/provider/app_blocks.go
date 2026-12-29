@@ -774,6 +774,7 @@ func (r *appResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 			}
 		}
 	}
+	planSizeChange(ctx, req, resp)
 	planNullWhenDisabled(ctx, req, resp, "scaling", "period_enabled", "scaling_start_time", "scaling_end_time")
 	planNullWhenDisabled(ctx, req, resp, "deployment", "auto_deploy_enabled", "auto_deploy_branch")
 	planInlineIDs(ctx, req, resp)
@@ -792,6 +793,7 @@ var deploymentMethodAttributes = map[string][]string{
 
 func (r *appResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	validateInlinePorts(ctx, req, resp)
+	resp.Diagnostics.Append(validatePlacement(req.Config, "app")...)
 	root := path.Root("deployment")
 	var method types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, root.AtName("method"), &method)...)

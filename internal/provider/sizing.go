@@ -28,6 +28,9 @@ func keepBackupIfFree(prior types.Bool, api *bool, freePlan bool) types.Bool {
 }
 
 func isFreePlan(ctx context.Context, c *lyngbak.Client, resourceID string) (bool, error) {
+	if resourceID == "" {
+		return false, nil
+	}
 	res, err := c.Resources.Get(ctx, resourceID)
 	if err != nil {
 		return false, err

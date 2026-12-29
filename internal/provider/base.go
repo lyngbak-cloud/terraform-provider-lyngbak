@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -90,6 +91,13 @@ func paymentDiag(summary string, err error, creating bool) diag.Diagnostics {
 	var d diag.Diagnostics
 	var checkout *lyngbak.CheckoutRequiredError
 	var pending *lyngbak.PaymentPendingError
+	var refused *lyngbak.APIError
+	var pendingCheckout struct {
+		URL string `json:"checkout_url"`
+	}
+	if errors.As(err, &refused) {
+		_ = json.Unmarshal(refused.Body, &pendingCheckout)
+	}
 	switch {
 	case errors.As(err, &checkout) && creating:
 		d.AddError(summary, fmt.Sprintf("%s. Complete the checkout at %s, then run terraform import with the new resource ID.", checkout.Message, checkout.CheckoutURL))
@@ -99,6 +107,8 @@ func paymentDiag(summary string, err error, creating bool) diag.Diagnostics {
 		d.AddError(summary, fmt.Sprintf("%s (order %s). The resource appears once the payment is confirmed; add it with terraform import.", pending.Message, pending.OrderID))
 	case errors.As(err, &pending):
 		d.AddError(summary, fmt.Sprintf("%s (order %s). The change is waiting for payment and is applied once the payment is confirmed. Run terraform apply again afterwards.", pending.Message, pending.OrderID))
+	case pendingCheckout.URL != "":
+		d.AddError(summary, fmt.Sprintf("%s Checkout: %s. Run terraform apply again once it is complete.", err.Error(), pendingCheckout.URL))
 	default:
 		d.AddError(summary, err.Error())
 	}
