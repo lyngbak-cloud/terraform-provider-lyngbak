@@ -30,7 +30,7 @@ func billingAttribute(noun string) schema.StringAttribute {
 		Default: stringdefault.StaticString(billingResource),
 		MarkdownDescription: "Where the " + noun + " runs: `resource` (the default) on the compute resource named by `resource_id`, `pay_per_use` without a resource on Usage Billing (not on an enterprise contract), or `workspace_pool` without a resource in an enterprise contract's pool, refused when the pool has no room. " +
 			"In a workspace without a subscription the first workload on Usage Billing is refused with a checkout link; complete it and apply again. " +
-			"Moving between a resource and the other two replaces the " + noun + ". The API reports `workspace_pool` for a workload without a resource while the workspace is on an enterprise contract and `pay_per_use` otherwise; the configured value is kept, so signing or ending a contract plans no change.",
+			"Moving between a resource and the other two replaces the " + noun + ". The API reports `workspace_pool` for a workload without a resource while the workspace is on an enterprise contract and `pay_per_use` otherwise; the configured value is kept, so signing or ending a contract plans no change, and changing it between `pay_per_use` and `workspace_pool` sends nothing to the API.",
 		Validators: []validator.String{stringvalidator.OneOf(billingResource, "pay_per_use", "workspace_pool")},
 		PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 			resp.RequiresReplace = req.PlanValue.IsUnknown() || onResource(req.StateValue) != onResource(req.PlanValue)
@@ -59,14 +59,14 @@ func placementRegionAttribute(noun string) schema.StringAttribute {
 func sizeAttribute(noun string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Optional:            true,
-		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, a size code from `GET /api/v1/workspace/pay_per_use/sizes`, for example `hobby-1c-2g`. It sets `cpu_size` and `ram_size`, which cannot be configured then. Changing it resizes the " + noun + " in place. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, a size code from `GET /api/v1/workspace/pay_per_use/sizes`, for example `hobby-1c-2g`. It sets `cpu_size` and `ram_size`, which cannot be configured then. Changing it resizes the " + noun + " in place within its CPU class; the API refuses a size of the other class, which takes a new " + noun + " (see `tier`). Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
 	}
 }
 
 func tierAttribute(noun string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Optional:            true,
-		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, the CPU class: `hobby` (shared CPU, the default) or `pro` (dedicated). A `size` implies its class, so this is only needed for the default size of `pro`. Changing it from one class to the other replaces the " + noun + "; setting or removing it does not. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
+		MarkdownDescription: "With `billing` `pay_per_use` or `workspace_pool`, the CPU class: `hobby` (shared CPU, the default) or `pro` (dedicated). A `size` implies its class, so this is only needed for the default size of `pro`. Changing it between `hobby` and `pro` replaces the " + noun + "; setting it where it was empty, as after import, or removing it does not. Write-only: the API does not return it, so it is kept from the configuration and is empty after import.",
 		Validators:          []validator.String{stringvalidator.OneOf("hobby", "pro")},
 		PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 			resp.RequiresReplace = !req.StateValue.IsNull() && !req.PlanValue.IsNull()
